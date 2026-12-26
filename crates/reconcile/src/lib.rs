@@ -31,6 +31,24 @@ pub enum Error {
     Csv(#[from] csv::Error),
 }
 
+/// Recognize a full volume through application, filesystem and CSV error layers.
+/// The CSV writer keeps its underlying I/O error in its kind, outside source().
+pub fn storage_full(error: &(dyn std::error::Error + 'static)) -> bool {
+    use std::io::ErrorKind;
+    std::iter::successors(Some(error), |e| e.source()).any(|e| {
+        let kind = if let Some(io) = e.downcast_ref::<std::io::Error>() {
+            io.kind()
+        } else if let Some(csv::ErrorKind::Io(io)) =
+            e.downcast_ref::<csv::Error>().map(csv::Error::kind)
+        {
+            io.kind()
+        } else {
+            return false;
+        };
+        matches!(kind, ErrorKind::StorageFull | ErrorKind::QuotaExceeded)
+    })
+}
+
 fn check_cancel(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Relaxed) {
         Err(Error::Cancelled)

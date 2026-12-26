@@ -150,6 +150,7 @@ impl Desk {
             });
         let stopped = job.stop.load(Ordering::Relaxed);
         let took = job.since.elapsed();
+        let exporting = job.mode == TaskType::Export;
         drop(job);
         match result {
             Ok(Output::Export(path)) => {
@@ -157,6 +158,14 @@ impl Desk {
                 self.notice(i::CIRCLE_CHECK, format!("已导出 {name}"), Some(path), cx);
             }
             _ if stopped => self.notice(i::CIRCLE_CHECK, "已取消，原文件未改动", None, cx),
+            Err(error) if reconcile::storage_full(error.as_ref()) => {
+                let message = if exporting {
+                    "导出位置的磁盘空间或配额不足。请释放空间，或将结果保存到其他磁盘。"
+                } else {
+                    "临时磁盘空间或配额不足。请释放空间，或在设置中将临时文件位置改到其他磁盘。"
+                };
+                self.error(message, cx);
+            }
             Err(error) => self.error(format!("{error:#}"), cx),
             Ok(Output::Previews(sources, auto)) => {
                 if !auto {

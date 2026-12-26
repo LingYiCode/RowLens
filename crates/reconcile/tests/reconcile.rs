@@ -62,6 +62,22 @@ fn row(record: u64, values: &[&str]) -> Row {
 }
 
 #[test]
+fn disk_space_diagnostics_cover_io_and_csv_errors_without_confusing_memory_limits() {
+    use std::io::{Error as IoError, ErrorKind};
+    for (kind, full) in [
+        (ErrorKind::StorageFull, true),
+        (ErrorKind::QuotaExceeded, true),
+        (ErrorKind::PermissionDenied, false),
+        (ErrorKind::OutOfMemory, false),
+    ] {
+        let file_error = Error::from(IoError::from(kind));
+        let csv_error = Error::from(csv::Error::from(IoError::from(kind)));
+        assert_eq!(reconcile::storage_full(&file_error), full);
+        assert_eq!(reconcile::storage_full(&csv_error), full);
+    }
+}
+
+#[test]
 fn compares_reordered_columns_and_distinct_composite_keys_as_text() {
     let f = Fixture::with_keys(
         "\u{feff}id,line,value,city\r\n001,2,\"a,b\",宁波\r\n1,2,13,北京\r\n1,23,4,合肥\r\n12,3,5,上海\r\n9,1,4,深圳",

@@ -261,7 +261,13 @@ fn main() -> ExitCode {
     match execute() {
         Ok(code) => code,
         Err(err) => {
-            eprintln!("行鉴：{err:#}");
+            if reconcile::storage_full(err.as_ref()) {
+                eprintln!(
+                    "行鉴：磁盘空间或配额不足。请释放空间，或用 --temp-dir 指定其他磁盘上的临时目录，并检查导出位置。\n{err}"
+                );
+            } else {
+                eprintln!("行鉴：{err:#}");
+            }
             match err.downcast_ref::<reconcile::Error>() {
                 Some(reconcile::Error::Cancelled) => ExitCode::from(130),
                 _ => ExitCode::from(2),
