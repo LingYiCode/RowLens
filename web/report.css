@@ -30,7 +30,8 @@
   --shadow: #0f382a2b;
   --ease: cubic-bezier(.23, 1, .32, 1);
   --gap: clamp(16px, 1.8vw, 30px);
-  font: 14px/1.5 system-ui, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  font: 14px/1.5 system-ui, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC",
+    "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Noto Emoji", sans-serif;
   color: var(--ink);
   background-color: var(--paper);
   accent-color: var(--jade);
@@ -244,6 +245,9 @@ th:last-child, td:last-child { padding-right: var(--gap); }
 .before { color: var(--purple); }
 .after { color: var(--jade); }
 .modified th { color: var(--ink); font-weight: 550; }
+.compare { color: var(--ink); text-align: left; gap: 3px; padding: 3px 5px; margin: -3px -5px; border-radius: 6px; }
+.compare bdi { text-decoration: underline dotted var(--control); text-underline-offset: 4px; }
+.compare .icon { width: 14px; color: var(--jade); }
 .modified td:nth-child(2) { box-shadow: inset 2px 0 var(--purple); color: var(--old-ink); background: var(--old-fill); }
 .modified td:last-child { box-shadow: inset 2px 0 var(--jade); color: var(--new-ink); background: var(--new-fill); }
 .value { white-space: pre-wrap; white-space: break-spaces; }
@@ -263,6 +267,35 @@ dialog { border: none; border-radius: 14px; padding: 0; color: var(--ink); backg
 dialog::backdrop { background: var(--scrim); }
 #sheet { width: 100%; max-width: 100%; max-height: 96%; height: 93%; margin: auto 0 0; border-radius: 18px 18px 0 0; }
 #sheet #inspector { height: 100%; }
+#difference {
+  width: min(94vw, 480px); max-width: 94vw; max-height: 92%; padding: 0 var(--gap) 20px;
+  overflow: auto; overflow-wrap: anywhere;
+}
+#difference header {
+  display: flex; align-items: center; justify-content: space-between;
+  position: sticky; top: 0; padding: 13px 0 10px; background: var(--paper); z-index: 1;
+}
+#difference-name { font-size: 15px; font-weight: 600; }
+.difference-card { margin-top: 10px; padding: 10px 12px; border-radius: 9px; background: var(--canvas); }
+.difference-card > div:first-child { display: flex; align-items: center; justify-content: space-between; }
+#difference-position, .source small { font-size: 13px; color: var(--muted); }
+.excerpt {
+  display: grid; align-items: baseline; gap: 5px; margin-top: 7px;
+  grid-template-columns: auto 1fr auto; font-size: 14px;
+}
+.excerpt > div { white-space: pre-wrap; white-space: break-spaces; }
+.excerpt > span { font-size: 13px; }
+.excerpt code { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.excerpt mark, .source strong { display: inline-block; border-radius: 5px; padding: 2px 6px; font-weight: 600; }
+.excerpt mark { margin: 0 3px; }
+#difference .before { background: var(--lilac); color: var(--old-ink); }
+#difference .after { background: var(--mint); color: var(--new-ink); }
+.excerpt > span.before, .excerpt > span.after { padding: 2px 5px; border-radius: 5px; }
+.source { display: flex; align-items: center; gap: 6px; margin: 14px 0 6px; font-size: 13px; }
+.source-value { padding: 10px 12px; background: var(--canvas); color: var(--text); border-radius: 8px; }
+.source-value .value { display: block; overflow: auto; max-height: 7.5em; }
+.source-value .raw { display: block; }
+.source-value .expand { min-height: 26px; padding: 0 5px; margin-left: -5px; }
 #guide { padding: 20px 24px 14px; width: min(92vw, 420px); max-height: 90%; }
 #guide header { justify-content: space-between; }
 #guide dl { color: var(--text); }
@@ -353,6 +386,10 @@ dialog::backdrop { background: var(--scrim); }
   .footer { font-size: 12px; }
   .footer button { width: 30px; }
   th, td { padding-inline: 7px; font-size: 13px; }
+  .excerpt { grid-template-columns: 1fr auto; gap: 4px; }
+  .excerpt > div { grid-area: 2 / 1 / 3 / -1; }
+  .excerpt > span { justify-self: start; }
+  .source-value .value { max-height: 4.5em; }
 }
 @media (max-width: 360px) {
   .top strong span { display: none; }
@@ -378,6 +415,11 @@ dialog::backdrop { background: var(--scrim); }
   .data-row[aria-pressed="true"]::before { border-color: Highlight; }
   .category[aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -3px; }
   .modified td { border-left: 2px solid Highlight; }
+  /* Keep the visible text paired with the user's highlight color. Browsers
+     can otherwise force the foreground and background of mark separately. */
+  #difference .excerpt mark {
+    forced-color-adjust: none; color: HighlightText; background: Highlight; border: 2px solid Highlight;
+  }
   .search:focus-within, #changes-filter input:focus-visible { outline: 2px solid Highlight; }
   #changes-filter input { position: static; width: 17px; height: 17px; opacity: 1; }
   #changes-filter span { display: none; }
