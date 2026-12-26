@@ -7,8 +7,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::columns::header_index;
-use crate::input::MAX_BYTES;
-use crate::{ColumnRules, Encoding, Error, Input, InputSide, Result, resolve_columns};
+use crate::input::{MAX_BYTES, Table};
+use crate::{ColumnRules, Encoding, Error, Input, InputSide, Options, Result, resolve_columns};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Source {
@@ -73,6 +73,54 @@ impl RuleSet {
             keys: keys.to_vec(),
             columns: columns.clone(),
         })
+    }
+
+    /// Save settings from decoded headers without reading the data records.
+    pub fn from_files(
+        left: &Input,
+        right: &Input,
+        keys: &[String],
+        columns: &ColumnRules,
+    ) -> Result<Self> {
+        let a = Table::open(left, Some(InputSide::Left))?.headers;
+        let b = Table::open(right, Some(InputSide::Right))?.headers;
+        Self::capture(left, right, &a, &b, keys, columns)
+    }
+
+    /// Read and check the two headers only. A later comparison must recheck
+    /// its own handles because either file can change after this preflight.
+    pub fn check_files(&self, left: impl Into<PathBuf>, right: impl Into<PathBuf>) -> Result<()> {
+        let (left, right) = self.inputs(left, right);
+        let a = Table::open(&left, Some(InputSide::Left))?.headers;
+        let b = Table::open(&right, Some(InputSide::Right))?.headers;
+        self.check_headers(&a, &b)
+    }
+
+    /// Identical name sets cannot distinguish a reversal of the two files.
+    pub fn same_headers(&self) -> bool {
+        if self.left.headers.len() != self.right.headers.len() {
+            return false;
+        }
+        let left: HashSet<_> = self.left.headers.iter().collect();
+        self.right.headers.iter().all(|name| left.contains(name))
+    }
+
+    pub(crate) fn check_options(&self, options: &Options) -> Result<()> {
+        if options.keys != self.keys {
+            return Err(Error::Invalid("主键或键顺序与规则不符".into()));
+        }
+        for (side, input) in [
+            (InputSide::Left, &options.left),
+            (InputSide::Right, &options.right),
+        ] {
+            if self.encoding(side) != input.encoding || self.delimiter(side) != input.delimiter {
+                return Err(Error::Invalid(format!(
+                    "{}编码或分隔符与规则不符",
+                    side.label()
+                )));
+            }
+        }
+        Ok(())
     }
 
     pub fn load(path: &Path) -> Result<Self> {

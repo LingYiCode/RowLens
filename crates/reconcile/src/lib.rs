@@ -269,7 +269,18 @@ pub fn compare_with_rules(
     cancel: &AtomicBool,
     progress: impl FnMut(Progress),
 ) -> Result<Comparison> {
-    merge::compare(options, rules, cancel, progress)
+    merge::compare(options, merge::Binding::Manual(rules), cancel, progress)
+}
+
+/// Require the saved key order and input formats. Compare by exact column
+/// names after rechecking the full headers on the same open file handles.
+pub fn compare_with_profile(
+    options: &Options,
+    profile: &RuleSet,
+    cancel: &AtomicBool,
+    progress: impl FnMut(Progress),
+) -> Result<Comparison> {
+    merge::compare(options, merge::Binding::Saved(profile), cancel, progress)
 }
 
 impl Comparison {

@@ -7,7 +7,7 @@ use crate::runs::{Sorter, Stream};
 use crate::status::Status;
 use crate::{
     ColumnPair, ColumnRules, ColumnScope, Comparison, Error, InputSide, Options, Phase, Progress,
-    Result, check_cancel, resolve_columns,
+    Result, RuleSet, check_cancel, resolve_columns,
 };
 
 fn workspace(options: &Options) -> Result<tempfile::TempDir> {
@@ -32,9 +32,14 @@ fn workspace(options: &Options) -> Result<tempfile::TempDir> {
     Ok(builder.tempdir()?)
 }
 
+pub(crate) enum Binding<'a> {
+    Manual(&'a ColumnRules),
+    Saved(&'a RuleSet),
+}
+
 pub(crate) fn compare(
     options: &Options,
-    rules: &ColumnRules,
+    binding: Binding<'_>,
     cancel: &AtomicBool,
     mut progress: impl FnMut(Progress),
 ) -> Result<Comparison> {
@@ -42,8 +47,18 @@ pub(crate) fn compare(
     if options.keys.is_empty() {
         return Err(Error::Invalid("请至少选择一列作为主键".into()));
     }
+    if let Binding::Saved(profile) = binding {
+        profile.check_options(options)?;
+    }
     let mut left = Table::open(&options.left, Some(InputSide::Left))?;
     let mut right = Table::open(&options.right, Some(InputSide::Right))?;
+    let rules = match binding {
+        Binding::Manual(rules) => rules,
+        Binding::Saved(profile) => {
+            profile.check_headers(&left.headers, &right.headers)?;
+            profile.columns()
+        }
+    };
     let layout = resolve_columns(&left.headers, &right.headers, &options.keys, rules)?;
     let source_widths = [left.headers.len(), right.headers.len()];
     let storage = workspace(options)?;
