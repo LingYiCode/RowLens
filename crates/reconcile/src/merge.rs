@@ -6,7 +6,8 @@ use crate::report::{DUPLICATE, PEER_BAD, Writer};
 use crate::runs::{Sorter, Stream};
 use crate::status::Status;
 use crate::{
-    ColumnRules, Comparison, Error, Options, Phase, Progress, Result, check_cancel, resolve_columns,
+    ColumnPair, ColumnRules, ColumnScope, Comparison, Error, Options, Phase, Progress, Result,
+    check_cancel, resolve_columns,
 };
 
 fn workspace(options: &Options) -> Result<tempfile::TempDir> {
@@ -33,6 +34,7 @@ fn workspace(options: &Options) -> Result<tempfile::TempDir> {
 
 pub(crate) fn compare(
     options: &Options,
+    rules: &ColumnRules,
     cancel: &AtomicBool,
     mut progress: impl FnMut(Progress),
 ) -> Result<Comparison> {
@@ -42,12 +44,8 @@ pub(crate) fn compare(
     }
     let mut left = Table::open(&options.left)?;
     let mut right = Table::open(&options.right)?;
-    let layout = resolve_columns(
-        &left.headers,
-        &right.headers,
-        &options.keys,
-        &ColumnRules::default(),
-    )?;
+    let layout = resolve_columns(&left.headers, &right.headers, &options.keys, rules)?;
+    let source_widths = [left.headers.len(), right.headers.len()];
     let storage = workspace(options)?;
     let dir = storage.path();
     let mut sorter = Sorter::new(dir, options.memory_mib)?;
@@ -97,18 +95,39 @@ pub(crate) fn compare(
     // Release run readers and their temporary files before handing results to the UI.
     {
         let mut stream = plan.compact(dir, || status.next())?;
-        reconcile(&mut stream, &mut out, &mut status, left.headers.len())?;
+        reconcile(&mut stream, &mut out, &mut status)?;
     }
     let summary = out.finish()?;
     left.verify_unchanged()?;
     right.verify_unchanged()?;
     status.finish()?;
+    // Build the audit metadata only after releasing merge buffers. The
+    // default path reuses the complete left header without cloning it.
+    let column_scope = (!rules.is_empty()).then(|| ColumnScope {
+        pairs: layout
+            .left
+            .iter()
+            .zip(&layout.right)
+            .map(|(&i, &j)| ColumnPair {
+                left: std::mem::take(&mut left.headers[i]),
+                right: std::mem::take(&mut right.headers[j]),
+            })
+            .collect(),
+        ignored_left: rules.ignored_left.clone(),
+        ignored_right: rules.ignored_right.clone(),
+        keys: options.keys.clone(),
+    });
+    let headers = match &column_scope {
+        Some(scope) => scope.pairs.iter().map(|p| p.left.clone()).collect(),
+        None => left.headers,
+    };
     Ok(Comparison {
-        headers: left.headers,
+        headers,
         keys: options.keys.clone(),
         key_columns: layout.keys,
         summary,
-        column_scope: None,
+        column_scope,
+        source_widths,
         storage,
     })
 }
@@ -116,19 +135,14 @@ pub(crate) fn compare(
 /// The total order is (key tuple, side, source record). At most two records
 /// are needed to distinguish a match from a many-to-many group. Stream every
 /// duplicate to review instead of buffering it or inventing a pairing.
-fn reconcile(
-    stream: &mut Stream,
-    out: &mut Writer,
-    status: &mut Status<'_>,
-    columns: usize,
-) -> Result<()> {
+fn reconcile(stream: &mut Stream, out: &mut Writer, status: &mut Status<'_>) -> Result<()> {
     let mut first = Packet::default();
     let mut next = Packet::default();
     while stream.read(&mut first)? {
         status.next()?;
         let group = key(&first.tag);
         let Some(tag) = stream.peek().filter(|t| key(t) == group) else {
-            out.single(&first, first.invalid(columns), 0)?;
+            out.single(&first, first.invalid(), 0)?;
             continue;
         };
         let same_side = right(&first.tag) == right(tag);
@@ -142,9 +156,9 @@ fn reconcile(
                 status.next()?;
                 out.single(&next, true, DUPLICATE)?;
             }
-        } else if first.invalid(columns) || next.invalid(columns) {
+        } else if first.invalid() || next.invalid() {
             for packet in [&first, &next] {
-                let reason = if packet.invalid(columns) { 0 } else { PEER_BAD };
+                let reason = if packet.invalid() { 0 } else { PEER_BAD };
                 out.single(packet, true, reason)?;
             }
         } else {

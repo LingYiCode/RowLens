@@ -86,7 +86,7 @@ impl Writer {
     }
 
     pub(crate) fn pair(&mut self, left: &Packet, right: &Packet) -> Result<()> {
-        if left.cells == right.cells {
+        if left.same_values(right) {
             self.summary.unchanged += 1;
             return Ok(());
         }
@@ -194,6 +194,7 @@ struct Reader {
     position: u64,
     scratch: Vec<u8>,
     columns: usize,
+    source_widths: [usize; 2],
 }
 
 struct Entry {
@@ -223,6 +224,7 @@ impl Reader {
             position: 0,
             scratch: Vec::new(),
             columns: c.headers.len(),
+            source_widths: c.source_widths,
         })
     }
 
@@ -282,10 +284,10 @@ impl Reader {
         self.read_cells(left_len + right_len)?;
         let (a, b) = self.scratch.split_at(left_len);
         let left = (left_id != 0)
-            .then(|| pack::decode(a, left_id, self.columns))
+            .then(|| pack::decode(a, left_id, self.columns, self.source_widths[0]))
             .transpose()?;
         let right = (right_id != 0)
-            .then(|| pack::decode(b, right_id, self.columns))
+            .then(|| pack::decode(b, right_id, self.columns, self.source_widths[1]))
             .transpose()?;
         let mut changed = Vec::new();
         if let (Some(l), Some(r)) = (&left, &right) {
@@ -296,8 +298,11 @@ impl Reader {
             }
         }
         let issue = if kind == Kind::Conflict {
-            let raw = if a.is_empty() { b } else { a };
-            describe_issue(raw, flags, self.columns)
+            if a.is_empty() {
+                describe_issue(b, flags, self.source_widths[1])
+            } else {
+                describe_issue(a, flags, self.source_widths[0])
+            }
         } else {
             String::new()
         };
@@ -408,7 +413,7 @@ fn describe_issue(raw: &[u8], flags: u8, expected: usize) -> String {
     if actual != expected {
         notes.push(format!("字段数异常，预期 {expected} 列，实际 {actual} 列"));
     }
-    if raw[2] != 0 {
+    if pack::empty_key(raw) {
         notes.push("主键为空".to_owned());
     }
     notes.join("、")
@@ -491,10 +496,15 @@ pub(crate) fn export(
     ] {
         out.write_field(label)?;
     }
-    for side in ["原表", "新表"] {
-        for name in &c.headers {
-            out.write_field(format!("{side}.{name}"))?;
-        }
+    for name in &c.headers {
+        out.write_field(format!("原表.{name}"))?;
+    }
+    for (i, name) in c.headers.iter().enumerate() {
+        let right = match &c.column_scope {
+            Some(scope) => &scope.pairs.get(i).ok_or_else(bad_index)?.right,
+            None => name,
+        };
+        out.write_field(format!("新表.{right}"))?;
     }
     out.write_record(None::<&[u8]>)?;
     let total = c.summary.count(kind);

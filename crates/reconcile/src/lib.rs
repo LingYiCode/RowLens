@@ -199,13 +199,14 @@ impl Progress {
 
 #[derive(Debug)]
 pub struct Comparison {
-    /// Both sides use the left file's column order.
+    /// Retained left names. Both sides use this projected column order.
     pub headers: Vec<String>,
     pub keys: Vec<String>,
     pub summary: Summary,
     /// Present only when explicit column rules were supplied.
     pub column_scope: Option<ColumnScope>,
     key_columns: Vec<usize>,
+    source_widths: [usize; 2],
     storage: tempfile::TempDir,
 }
 
@@ -219,7 +220,19 @@ pub fn compare(
     cancel: &AtomicBool,
     progress: impl FnMut(Progress),
 ) -> Result<Comparison> {
-    merge::compare(options, cancel, progress)
+    compare_with_rules(options, &ColumnRules::default(), cancel, progress)
+}
+
+/// Compare using explicit one-to-one mappings and per-input exclusions.
+/// Keys always use original left names. Malformed rows retain any unnamed
+/// extra fields for manual review, so exclusions do not provide redaction.
+pub fn compare_with_rules(
+    options: &Options,
+    rules: &ColumnRules,
+    cancel: &AtomicBool,
+    progress: impl FnMut(Progress),
+) -> Result<Comparison> {
+    merge::compare(options, rules, cancel, progress)
 }
 
 impl Comparison {

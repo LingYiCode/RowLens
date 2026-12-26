@@ -1,11 +1,13 @@
 //! Temporary records use a sort tag (length-prefixed composite key, side,
-//! record number) and a separate payload (width, key validity, field bytes).
+//! record number) and a separate payload (source width, flags, field bytes).
 //! Equality compares complete encoded payloads, never a digest.
 
 use crate::input::{MAX_BYTES, MAX_COLUMNS, Table};
 use crate::{Error, Result, Row};
 
 pub(crate) const TAG_SUFFIX: usize = 9;
+const EMPTY_KEY: u8 = 1;
+const WRONG_WIDTH: u8 = 2;
 pub(crate) const MAX_PACKED: usize = MAX_BYTES + 4 * MAX_COLUMNS + 16;
 
 #[derive(Default)]
@@ -28,13 +30,22 @@ pub(crate) fn right(tag: &[u8]) -> bool {
 
 impl Packet {
     pub(crate) fn encode(&mut self, t: &Table, columns: &[usize], keys: &[usize], is_right: bool) {
+        // Validate the original row first. Even a missing ignored column
+        // makes the source record structurally invalid.
+        let mut flags = if t.len() == t.headers.len() {
+            0
+        } else {
+            WRONG_WIDTH
+        };
         self.tag.clear();
-        let mut missing_key = false;
         for &index in keys {
             let value = t.field(columns[index]);
-            missing_key |= value.is_empty()
+            if value.is_empty()
                 || (value[0] <= b' ' || !value[0].is_ascii())
-                    && std::str::from_utf8(value).is_ok_and(|s| s.trim().is_empty());
+                    && std::str::from_utf8(value).is_ok_and(|s| s.trim().is_empty())
+            {
+                flags |= EMPTY_KEY;
+            }
             self.tag
                 .extend_from_slice(&(value.len() as u32).to_be_bytes());
             self.tag.extend_from_slice(value);
@@ -44,12 +55,13 @@ impl Packet {
         self.cells.clear();
         self.cells
             .extend_from_slice(&(t.len() as u16).to_le_bytes());
-        self.cells.push(missing_key as u8);
+        self.cells.push(flags);
         for &index in columns {
             put_field(&mut self.cells, t.field(index));
         }
-        // Preserve over-wide records for manual review after the named columns.
-        for extra in columns.len()..t.len() {
+        // Only fields beyond the original header are unnamed extras.
+        // Starting at the projected width would reintroduce ignored values.
+        for extra in t.headers.len()..t.len() {
             put_field(&mut self.cells, t.field(extra));
         }
     }
@@ -58,9 +70,19 @@ impl Packet {
         u64::from_be_bytes(self.tag[self.tag.len() - 8..].try_into().unwrap())
     }
 
-    pub(crate) fn invalid(&self, expected: usize) -> bool {
-        width(&self.cells) != expected || self.cells[2] != 0
+    pub(crate) fn invalid(&self) -> bool {
+        self.cells[2] != 0
     }
+
+    pub(crate) fn same_values(&self, other: &Self) -> bool {
+        // Original widths can differ even for two valid rows. Only compare
+        // the projected length-prefixed text, after the two widths and flags.
+        self.cells[3..] == other.cells[3..]
+    }
+}
+
+pub(crate) fn empty_key(cells: &[u8]) -> bool {
+    cells[2] & EMPTY_KEY != 0
 }
 
 fn put_field(data: &mut Vec<u8>, value: &[u8]) {
@@ -120,11 +142,19 @@ pub(crate) fn compare_key(
     Some(std::cmp::Ordering::Equal)
 }
 
-pub(crate) fn decode(cells: &[u8], record: u64, expected: usize) -> Result<Row> {
-    let count = width(cells).max(expected);
-    if count > MAX_COLUMNS {
+pub(crate) fn decode(
+    cells: &[u8],
+    record: u64,
+    projected: usize,
+    source_width: usize,
+) -> Result<Row> {
+    // Missing projected fields have empty placeholders. Extras belong only
+    // to records wider than this particular input's original header.
+    let actual = width(cells);
+    if actual > MAX_COLUMNS || projected > source_width || source_width > MAX_COLUMNS {
         return Err(bad_index());
     }
+    let count = projected + actual.saturating_sub(source_width);
     let mut buf = &cells[3..];
     let mut values = Vec::with_capacity(count);
     for _ in 0..count {
