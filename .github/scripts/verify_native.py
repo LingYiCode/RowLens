@@ -4,6 +4,7 @@ import argparse
 from codecs import BOM_UTF8
 from collections import Counter
 import csv
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,17 +13,37 @@ import subprocess
 import tempfile
 
 
+# Resolve fixtures from the checkout even when testing an extracted package.
+ROOT = Path(__file__).resolve().parents[2]
+FIXTURES = ROOT / "tests/fixtures"
+
+# v0.3.0 demo bytes. Only intentional sample or data-format changes should
+# update these. The surrounding HTML template can evolve independently.
+DEMO_CSV = "f8a825fe6e8904f3612824b4be36997c86f1ad96d5f4904c407a46d8a2e3d540"
+DEMO_PAYLOAD = "f6ffcd678de2839a5138b3f935b83522bac76f4467de9ca8dea3135d1c134955"
+
+
 def expect(label, actual, expected):
     if actual != expected:
         raise AssertionError(f"{label}: expected {expected!r}, received {actual!r}")
 
 
-def verify_exports(folder, title, summary, keys):
-    document = (folder / f"{title}.html").read_text(encoding="utf-8")
-    marker = '<script id="rowlens-data" type="application/json">'
+def report_payload(path):
+    document = path.read_bytes()
+    marker = b'<script id="rowlens-data" type="application/json">'
     expect("report payload count", document.count(marker), 1)
-    report = json.loads(document.partition(marker)[2].partition("</script>")[0])
+    return document.partition(marker)[2].partition(b"</script>")[0]
+
+
+def verify_exports(folder, title, summary, keys, column_scope=None):
+    report = json.loads(report_payload(folder / f"{title}.html"))
     expect("HTML totals", report["summary"], summary)
+    expect("HTML category filter", report["scope"], None)
+    if column_scope is None:
+        expect("default scope omitted", "column_scope" in report, False)
+    else:
+        expect("HTML column scope", report["column_scope"], column_scope)
+        expect("HTML retained names", report["headers"], [p["left"] for p in column_scope["pairs"]])
     expect("HTML keys", report["keys"], keys)
     expect("HTML truncation", report["truncated"], False)
     counts = {
@@ -35,7 +56,8 @@ def verify_exports(folder, title, summary, keys):
     columns = report["headers"]
     labels = {"Added": "新增", "Removed": "删除", "Changed": "修改", "Conflict": "待确认"}
     headers = ["类型", "原因", "原表记录号", "新表记录号", "变更列", "额外字段"]
-    headers += [f"{name}.{column}" for name in ("原表", "新表") for column in columns]
+    right = [p["right"] for p in column_scope["pairs"]] if column_scope else columns
+    headers += [f"原表.{name}" for name in columns] + [f"新表.{name}" for name in right]
     path = folder / f"{title}.csv"
     with path.open("rb") as stream:
         expect("CSV encoding marker", stream.read(len(BOM_UTF8)), BOM_UTF8)
@@ -54,18 +76,65 @@ def verify_exports(folder, title, summary, keys):
     return report["rows"]
 
 
+def verify_column_scope(folder, run):
+    expected = json.loads((FIXTURES / "column_scope_expected.json").read_bytes())
+    scope = expected["column_scope"]
+    inputs = ("column_scope_before.csv", "column_scope_after.csv")
+    for name in inputs:
+        shutil.copyfile(FIXTURES / name, folder / name)
+    output = run("compare", *inputs, "-k", "订单号", "-k", "行号", "--json",
+                 "--map", "订单号", "单号", "--map", "行号", "明细", "--map", "金额", "实付",
+                 "--ignore-left", "更新时间", "--ignore-left", "历史标签", "--ignore-right", "批次",
+                 "--csv", "scope.csv", "--html", "scope.html")
+    expect("scoped JSON", json.loads(output), dict(expected["summary"], column_scope=scope))
+    (folder / "scope.json").write_bytes(output)
+    rows = verify_exports(folder, "scope", expected["summary"], scope["keys"], scope)
+    for row, (kind, left_id, right_id) in zip(rows, expected["records"], strict=True):
+        expect("category", row["kind"], kind)
+        expect("left source record", (row["left"] or {}).get("record"), left_id)
+        expect("right source record", (row["right"] or {}).get("record"), right_id)
+    for side, name in zip(("left", "right"), inputs, strict=True):
+        expect("source unchanged", (folder / name).read_bytes(), (FIXTURES / name).read_bytes())
+        with (FIXTURES / name).open(encoding="utf-8", newline="") as stream:
+            source = list(csv.reader(stream, strict=True))
+        positions = [source[0].index(pair[side]) for pair in scope["pairs"]]
+        for row in rows:
+            if item := row[side]:
+                original = source[item["record"] - 1]
+                expect("retained values", item["values"], [original[i] for i in positions])
+    expect("projected change", rows[0]["changed"], [2])
+    expect("duplicate group", all("重复键" in row["issue"] for row in rows[2:5]), True)
+    expect("missing ignored tail", rows[5]["issue"], "字段数异常，预期 6 列，实际 5 列")
+    expect("invalid peer", "另一侧同键记录异常" in rows[6]["issue"], True)
+
+    # Keep scope visible when there are no differences or data rows to export.
+    same = run("compare", "原 表.csv", "原 表.csv", "-k", "编号", "--json", "--fail-on-diff",
+               "--ignore-left", "金额", "--ignore-right", "金额",
+               "--csv", "empty.csv", "--html", "empty.html")
+    same_scope = dict(pairs=[dict(left=n, right=n) for n in ("编号", "名称")],
+                      ignored_left=["金额"], ignored_right=["金额"], keys=["编号"])
+    summary = dict(left_rows=3, right_rows=3, added=0, removed=0, changed=0, conflicts=0, unchanged=3)
+    expect("empty JSON", json.loads(same), dict(summary, column_scope=same_scope))
+    verify_exports(folder, "empty", summary, same_scope["keys"], same_scope)
+
+
 def verify_cli(binary, folder):
     def run(*args):
         return subprocess.check_output(
-            [binary, *args, "--temp-dir", "."], cwd=folder, timeout=30, encoding="utf-8"
+            [binary, *args, "--temp-dir", "."], cwd=folder, timeout=30
         )
 
     output = run("demo", "--csv", "示例.csv", "--html", "示例.html")
-    expect("Chinese summary", output.splitlines(), [
+    expect("Chinese summary", output.decode("utf-8").splitlines(), [
         "原表 22 行    新表 24 行    相同 13 行",
         "新增 3    删除 2    修改 6    待确认 3 条源记录",
     ])
     demo = dict(left_rows=22, right_rows=24, added=3, removed=2, changed=6, conflicts=3, unchanged=13)
+    expect("default JSON bytes", run("demo", "--json"),
+           json.dumps(demo, separators=(",", ":")).encode() + b"\n")
+    expect("default CSV bytes", hashlib.sha256((folder / "示例.csv").read_bytes()).hexdigest(), DEMO_CSV)
+    expect("default payload bytes", hashlib.sha256(report_payload(folder / "示例.html")).hexdigest(),
+           DEMO_PAYLOAD)
     rows = verify_exports(folder, "示例", demo, ["订单号", "明细编号"])
     expect("sample order", rows[0]["right"]["values"],
            ["SO-240108", "01", "白瓷手冲壶", "杭州", "3", "158.00", "已发货"])
@@ -85,9 +154,12 @@ def verify_cli(binary, folder):
     expect("updated columns", change["changed"], [2])
     expect("original file", (folder / "原 表.csv").read_bytes(), before.encode())
     expect("updated file", (folder / "新 表.tsv").read_bytes(), after.encode())
+    verify_column_scope(folder, run)
     expect("working directory entries", {path.name for path in folder.iterdir()},
-           {"原 表.csv", "新 表.tsv", "示例.csv", "示例.html", "差异.csv", "差异.html"})
-    print("CLI, UTF-8 CSV and offline HTML verified.", flush=True)
+           {"原 表.csv", "新 表.tsv", "示例.csv", "示例.html", "差异.csv", "差异.html",
+            "column_scope_before.csv", "column_scope_after.csv", "scope.json", "scope.csv", "scope.html",
+            "empty.csv", "empty.html"})
+    print("CLI, column scope, UTF-8 CSV and offline HTML verified.", flush=True)
 
 
 def verify_binaries(binaries, snapshot_dir=None, cli_only=False):
@@ -100,6 +172,8 @@ def verify_binaries(binaries, snapshot_dir=None, cli_only=False):
             snapshot_dir.mkdir(parents=True, exist_ok=True)
             for ext in ("csv", "html"):
                 shutil.copyfile(folder / f"示例.{ext}", snapshot_dir / f"demo.{ext}")
+            for ext in ("json", "csv", "html"):
+                shutil.copyfile(folder / f"scope.{ext}", snapshot_dir / f"scope.{ext}")
         if not cli_only:
             desktop = binaries / f"rowlens-desktop{suffix}"
             bundle = binaries / "RowLens.app"
@@ -120,10 +194,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=("debug", "release"), default="debug")
     parser.add_argument("--cli-only", action="store_true")
-    parser.add_argument("--snapshot-dir", type=Path, help="Save only the built-in demo for OS parity checks.")
+    parser.add_argument("--snapshot-dir", type=Path, help="Save synthetic exports for OS parity checks.")
     args = parser.parse_args()
-    root = Path(__file__).resolve().parents[2]
-    binaries = Path(os.environ.get("CARGO_TARGET_DIR") or root / "target").resolve() / args.profile
+    binaries = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target").resolve() / args.profile
     verify_binaries(binaries, args.snapshot_dir, args.cli_only)
 
 

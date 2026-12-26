@@ -124,6 +124,9 @@ jobs:
           path: |
             dist/fixture/demo.csv
             dist/fixture/demo.html
+            dist/fixture/scope.json
+            dist/fixture/scope.csv
+            dist/fixture/scope.html
           if-no-files-found: error
           retention-days: 7
 
@@ -151,7 +154,7 @@ jobs:
       - name: Compare complete CSV and offline HTML
         working-directory: examples
         run: |
-          for output in demo.csv demo.html; do
+          for output in demo.csv demo.html scope.json scope.csv scope.html; do
             test -s "example-Linux/$output"
             cmp "example-Linux/$output" "example-Windows/$output"
             cmp "example-Linux/$output" "example-macOS/$output"
