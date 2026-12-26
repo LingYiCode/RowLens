@@ -219,12 +219,14 @@ impl Desk {
         let status = row().flex_1().gap(px(8.));
         let hint = if self.job.is_some() {
             "正在读取文件…"
+        } else if self.sources.iter().flatten().any(|s| !s.regular_file) {
+            "请重新选择可读取的普通文件"
         } else if self.sources.iter().any(Option::is_none) {
             "还需选择另一份文件"
         } else if self.header_error.is_some() {
             "打开对比范围，配对或排除未匹配列"
         } else if self.has_input_error() {
-            "请检查文件与分隔符"
+            "打开读取格式，检查文件编码和分隔符"
         } else if self.order.indices().is_empty() {
             "选择能唯一识别记录的一列或多列"
         } else {

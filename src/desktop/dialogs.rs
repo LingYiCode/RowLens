@@ -6,7 +6,7 @@ use super::{
     field_detail::FieldDetail,
     icons as i,
     preferences::Storage,
-    setup::delimiter_name,
+    read_format::ReadFormat,
     style::*,
     work::{Output, TaskType},
 };
@@ -15,7 +15,7 @@ pub(super) enum Dialog {
     Error(String),
     Preferences(gpui::FocusHandle),
     Shortcuts,
-    Delimiter(usize),
+    Reading(ReadFormat),
     Field(Box<FieldDetail>),
     Export { html: bool, all: bool },
 }
@@ -74,6 +74,9 @@ impl Desk {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(self.dialog, Some(Dialog::Reading(_))) {
+            return self.read_key(key, cmd, w, cx);
+        }
         match key {
             "escape" => self.dismiss(w, cx),
             "pageup" | "pagedown" | "home" | "end"
@@ -186,7 +189,12 @@ impl Desk {
         .detach();
     }
 
-    pub(super) fn dialog_view(&self, dialog: &Dialog, cx: &mut Context<Self>) -> Div {
+    pub(super) fn dialog_view(
+        &self,
+        dialog: &Dialog,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let ui = self.theme;
         let (heading, content) = match dialog {
             Dialog::Shortcuts => ("快捷键", self.shortcuts()),
@@ -210,7 +218,7 @@ impl Desk {
                         ),
                     ),
             ),
-            Dialog::Delimiter(idx) => ("设置分隔符", self.delimiters(*idx, cx)),
+            Dialog::Reading(settings) => ("读取格式", self.read_panel(settings, window, cx)),
             Dialog::Field(detail) => ("字段详情", self.field_dialog(detail, cx)),
             Dialog::Export { html, all } => ("导出结果", self.export_options(*html, *all, cx)),
         };
@@ -288,6 +296,7 @@ impl Desk {
         let entries = [
             ("选择文件", format!("{cmd} + O")),
             ("分别选择原表、新表", format!("{cmd} + 1 / 2")),
+            ("原表、新表的编码和分隔符", "F7 / F8".to_owned()),
             ("粘贴文件或路径", format!("{cmd} + V")),
             ("打开订单示例", format!("{cmd} + Shift + O")),
             ("打开或关闭对比范围", format!("{cmd} + Shift + M")),
@@ -495,35 +504,6 @@ impl Desk {
                             .on_click(cx.listener(|app, _, w, cx| app.dismiss(w, cx))),
                     ),
             )
-    }
-
-    fn delimiters(&self, side: usize, cx: &mut Context<Self>) -> Div {
-        let ui = self.theme;
-        let Some(source) = &self.sources[side] else {
-            return col();
-        };
-        let opts = [None, Some(b','), Some(b'\t'), Some(b';'), Some(b'|')];
-        col()
-            .gap(px(6.))
-            .child(ui.text(source.name(), 14., TEXT).truncate().mb(px(7.)))
-            .children(opts.into_iter().enumerate().map(|(ix, delim)| {
-                let selected = delim == source.input.delimiter;
-                ui.ghost(("separator", ix))
-                    .justify_between()
-                    .h(px(38.))
-                    .child(delimiter_name(delim))
-                    .when(selected, |d| {
-                        d.bg(ui.paint(MINT))
-                            .text_color(ui.paint(GREEN))
-                            .child(ui.icon(i::CHECK, 16.).text_color(ui.paint(GREEN)))
-                    })
-                    .on_click(cx.listener(move |app, _, w, cx| {
-                        app.dismiss(w, cx);
-                        if !selected {
-                            app.change_delimiter(side, delim, cx);
-                        }
-                    }))
-            }))
     }
 
     fn export_options(&self, html: bool, all: bool, cx: &mut Context<Self>) -> Div {

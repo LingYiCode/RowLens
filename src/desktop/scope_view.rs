@@ -12,7 +12,8 @@ use gpui::{Context, Div, FontWeight, Stateful, div, prelude::*, px, uniform_list
 impl Desk {
     pub(super) fn scope_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let ui = self.theme;
-        let alert = self.header_error.is_some();
+        let recheck = self.recheck_scope && self.review.is_none();
+        let alert = self.header_error.is_some() || recheck;
         let scoped = self.projection.as_ref();
         let tone = if alert { AMBER } else { GREEN };
         let summary = scoped
@@ -29,7 +30,11 @@ impl Desk {
             .bg(ui.paint(if alert { SAND } else { MINT }))
             .text_color(ui.paint(tone))
             .child(ui.icon(i::TABLE2, 15.).text_color(ui.paint(tone)))
-            .child("对比范围")
+            .child(if recheck {
+                "复核范围"
+            } else {
+                "对比范围"
+            })
             .when_some(scoped, |b, p| {
                 b.child(format!("{} 对", number(p.names.len() as u64)))
             })

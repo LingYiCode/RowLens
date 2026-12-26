@@ -11,6 +11,7 @@ mod key_panel;
 mod lookup;
 mod menu;
 mod preferences;
+mod read_format;
 mod review;
 mod scope_view;
 mod scroll;
@@ -160,6 +161,7 @@ struct Desk {
     sample: Option<TempDir>,
     sources: [Option<Source>; 2],
     projection: Option<column_model::Projection>,
+    recheck_scope: bool,
     scope_editor: Option<column_scope::ScopeEditor>,
     order: key_model::KeyOrder,
     order_focus: FocusHandle,
@@ -253,6 +255,7 @@ impl Desk {
             sample: None,
             sources: [None, None],
             projection: None,
+            recheck_scope: false,
             scope_editor: None,
             order: key_model::KeyOrder::default(),
             order_focus: cx.focus_handle(),
@@ -644,7 +647,7 @@ impl Render for Desk {
             .child(body)
             .when_some(self.toast(cx), |root, toast| root.child(toast))
             .when_some(self.dialog.as_ref(), |root, dialog| {
-                root.child(self.dialog_view(dialog, cx))
+                root.child(self.dialog_view(dialog, window, cx))
             })
     }
 }

@@ -94,6 +94,7 @@ impl Navigation {
 
 pub(super) enum Output {
     Previews(Vec<(usize, Source)>, bool),
+    Reformatted(usize, Box<Source>),
     Compared(Arc<Comparison>, Vec<Difference>),
     Page {
         rows: Vec<Difference>,
@@ -262,7 +263,8 @@ impl Desk {
                 };
                 self.error(message, cx);
             }
-            Err(error) => self.error(format!("{error:#}"), cx),
+            Err(error) => self.retry_error(error, cx),
+            Ok(Output::Reformatted(side, source)) => self.reformatted(side, *source, cx),
             Ok(Output::Previews(sources, auto)) => {
                 if !auto {
                     self.begin_transition();

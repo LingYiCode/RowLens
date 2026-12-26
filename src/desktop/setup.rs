@@ -6,11 +6,10 @@ use reconcile::{Input, Preview};
 use std::{collections::HashMap, path::PathBuf};
 
 use super::{
-    Desk,
-    dialogs::Dialog,
-    icons as i,
+    Desk, icons as i,
     key_model::{ColumnFilter, SAMPLES, SampleCheck, SampleKeys},
     lookup::Query,
+    read_format::{card_format, preview_error},
     style::*,
     work::{Output, TaskType},
 };
@@ -21,12 +20,16 @@ const LABELS: [&str; 2] = ["原表", "新表"];
 // Keep the identifying suffix visible when long names share a prefix.
 // Let GPUI fit the leading text to the actual font and available width.
 pub(super) fn header_label(ui: Theme, name: &str, color: Tone) -> Div {
-    let cut = if name.chars().nth(7).is_some() {
-        let tail = if name.ends_with(|ch: char| ch.is_ascii()) {
-            4
-        } else {
-            2
-        };
+    let tail = if name.ends_with(|ch: char| ch.is_ascii()) {
+        4
+    } else {
+        2
+    };
+    with_suffix(ui, name, color, tail)
+}
+
+fn with_suffix(ui: Theme, name: &str, color: Tone, tail: usize) -> Div {
+    let cut = if name.chars().nth(tail.max(7)).is_some() {
         name.char_indices()
             .rev()
             .nth(tail - 1)
@@ -38,24 +41,26 @@ pub(super) fn header_label(ui: Theme, name: &str, color: Tone) -> Div {
     row()
         .overflow_hidden()
         .font_weight(FontWeight::MEDIUM)
-        .child(ui.text(compact(head, 100), 14., color).truncate())
+        .child(ui.text(compact(head, 255), 14., color).truncate())
         .when(!end.is_empty(), |r| {
-            r.child(ui.text(compact(end, 4), 14., color).flex_none())
+            r.child(ui.text(compact(end, tail), 14., color).flex_none())
         })
 }
 
 pub(super) struct Source {
     pub(super) input: Input,
     pub(super) preview: Result<Preview, String>,
+    pub(super) regular_file: bool,
     samples: SampleKeys,
     // Resolve matching column names once, even when the two input orders differ.
     positions: HashMap<String, usize>,
 }
 
 impl Source {
-    fn open(input: Input) -> Self {
-        let mut preview = if input.path.is_file() {
-            reconcile::preview(&input, SAMPLES).map_err(|e| e.to_string())
+    pub(super) fn open(input: Input) -> Self {
+        let regular_file = input.path.is_file();
+        let mut preview = if regular_file {
+            reconcile::preview(&input, SAMPLES).map_err(|e| preview_error(&e))
         } else {
             Err("请提供可读取的普通文件，不能使用目录或设备。".to_string())
         };
@@ -76,6 +81,7 @@ impl Source {
         Self {
             input,
             preview,
+            regular_file,
             positions,
             samples,
         }
@@ -88,6 +94,24 @@ impl Source {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned()
+    }
+
+    pub(super) fn title(&self, ui: Theme) -> Div {
+        with_suffix(ui, &self.name(), INK, 9)
+    }
+
+    pub(super) fn description(&self) -> String {
+        let name = compact(&self.name(), 255);
+        match &self.preview {
+            Ok(p) => format!(
+                "{name}\n{}  ·  {} 列  ·  {}  ·  {}",
+                bytes(p.bytes),
+                number(p.headers.len() as u64),
+                self.input.encoding.label(),
+                delimiter_name(Some(p.delimiter)),
+            ),
+            Err(issue) => format!("{name}\n{}", compact(issue, 130)),
+        }
     }
 
     fn check(&self, headers: &[String], selection: &[usize]) -> SampleCheck {
@@ -234,20 +258,6 @@ impl Desk {
         }
     }
 
-    pub(super) fn change_delimiter(
-        &mut self,
-        side: usize,
-        delim: Option<u8>,
-        cx: &mut Context<Self>,
-    ) {
-        self.dialog = None;
-        if let Some(source) = &self.sources[side] {
-            let mut input = source.input.clone();
-            input.delimiter = delim;
-            self.load(vec![(side, input)], false, cx);
-        }
-    }
-
     fn load(&mut self, inputs: Vec<(usize, Input)>, auto: bool, cx: &mut Context<Self>) {
         self.launch(TaskType::Preview, cx, move |cancel, _| {
             let mut files = Vec::new();
@@ -267,11 +277,13 @@ impl Desk {
         auto: bool,
         cx: &mut Context<Self>,
     ) {
-        let error = sources
-            .iter()
-            .find_map(|(_, s)| s.preview.as_ref().err().cloned());
-        // Selecting the second file must not discard keys chosen on the first.
-        let mut names = if sources.len() == 1 {
+        // A newly readable second file keeps keys selected on the first.
+        // Replacing a previously valid source starts a fresh comparison.
+        let mut names = if sources.len() == 1
+            && self.sources[sources[0].0]
+                .as_ref()
+                .is_none_or(|s| s.preview.is_err())
+        {
             self.key_names()
         } else {
             Vec::new()
@@ -296,9 +308,10 @@ impl Desk {
             }
         }
         self.restore_keys(&names);
-        if let Some(problem) = error {
-            self.error(problem, cx);
-        } else if auto {
+        if self.show_failed_source(cx) {
+            return;
+        }
+        if auto {
             self.compare(cx);
         } else if changed_scope {
             self.notice(
@@ -331,6 +344,7 @@ impl Desk {
 
     pub(super) fn set_projection(&mut self, plan: Option<super::column_model::Projection>) {
         self.projection = plan;
+        self.recheck_scope = false;
         self.preview_index = 0;
         let width = self.headers().len();
         self.order.reset(width);
@@ -412,7 +426,9 @@ impl Desk {
             None
         };
         self.sources.swap(0, 1);
+        let recheck = self.recheck_scope;
         self.set_projection(plan);
+        self.recheck_scope = recheck;
         self.restore_keys(&names);
         cx.notify();
     }
@@ -536,6 +552,7 @@ impl Desk {
                 .map(|n| n - 1)
         };
         match key {
+            "f7" | "f8" => self.read_settings(usize::from(key == "f8"), w, cx),
             "f" if cmd && !self.headers().is_empty() => {
                 self.column_query.focus.focus(w, cx);
                 return self.edit_query_key("a", true, false, w, cx);
@@ -836,7 +853,7 @@ impl Desk {
                     .items_center()
                     .gap(px(4.))
                     .child(ui.title(format!("拖入{}", LABELS[side]), 18.))
-                    .child(ui.text("UTF-8 编码的 CSV 或 TSV 文件", 13., MUTED)),
+                    .child(ui.text("CSV 或 TSV 文件，导入后可选择编码", 13., MUTED)),
             )
             .child(
                 row()
@@ -895,7 +912,15 @@ impl Desk {
             .when_some(file, |panel, s| {
                 let (summary, delim, fg) = match &s.preview {
                     Ok(p) => (
-                        format!("{}  ·  {} 列", bytes(p.bytes), p.headers.len()),
+                        if self.compact {
+                            format!("{} 列", number(p.headers.len() as u64))
+                        } else {
+                            format!(
+                                "{}  ·  {} 列",
+                                bytes(p.bytes),
+                                number(p.headers.len() as u64)
+                            )
+                        },
                         Some(p.delimiter),
                         MUTED,
                     ),
@@ -905,24 +930,47 @@ impl Desk {
                     .child(
                         col()
                             .flex_1()
-                            .child(ui.title(s.name(), 14.).truncate())
+                            .child(
+                                s.title(ui)
+                                    .id(("source-name", side))
+                                    .tooltip(ui.tip(s.description())),
+                            )
                             .child(
                                 row()
                                     .gap(px(9.))
                                     .child(ui.text(summary, 12., fg).truncate())
-                                    .child(
-                                        ui.ghost(("delimiter", side))
-                                            .h(px(23.))
-                                            .gap(px(3.))
-                                            .px(px(5.))
-                                            .child(ui.text(delimiter_name(delim), 12., MUTED))
-                                            .child(ui.icon(i::CHEVRON_DOWN, 12.))
-                                            .tooltip(ui.tip("设置分隔符"))
-                                            .on_click(cx.listener(move |view, _, w, cx| {
-                                                cx.stop_propagation();
-                                                view.show_dialog(Dialog::Delimiter(side), w, cx);
-                                            })),
-                                    ),
+                                    .when(!s.regular_file, |r| {
+                                        r.child(ui.text("点击重选文件", 12., MUTED))
+                                    })
+                                    .when(s.regular_file, |r| {
+                                        r.child(
+                                            ui.ghost(("delimiter", side))
+                                                .flex_none()
+                                                .h(px(23.))
+                                                .gap(px(3.))
+                                                .px(px(5.))
+                                                .bg(ui.paint(if s.preview.is_ok() {
+                                                    CANVAS
+                                                } else {
+                                                    SAND
+                                                }))
+                                                .child(ui.text(
+                                                    card_format(s.input.encoding, delim),
+                                                    12.,
+                                                    if s.preview.is_ok() { TEXT } else { AMBER },
+                                                ))
+                                                .child(ui.icon(i::CHEVRON_DOWN, 12.))
+                                                .tooltip(ui.tip(format!(
+                                                    "设置{}编码与分隔符    F{}",
+                                                    LABELS[side],
+                                                    side + 7
+                                                )))
+                                                .on_click(cx.listener(move |view, _, w, cx| {
+                                                    cx.stop_propagation();
+                                                    view.read_settings(side, w, cx);
+                                                })),
+                                        )
+                                    }),
                             ),
                     )
                     .child(
@@ -944,7 +992,7 @@ impl Desk {
                                 }
                             })),
                     )
-                    .tooltip(ui.tip(compact(&s.input.path.to_string_lossy(), 180)))
+                    .tooltip(ui.tip(compact(&s.name(), 180)))
             })
     }
 

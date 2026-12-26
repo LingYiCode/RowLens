@@ -11,6 +11,8 @@ actions!(
         Quit,
         Close,
         Preferences,
+        ReadLeft,
+        ReadRight,
         Help,
         Minimize,
         Hide,
@@ -50,6 +52,10 @@ pub(super) fn install(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("退出行鉴", Quit),
         ]),
+        Menu::new("文件").items([
+            MenuItem::action("原表读取格式…", ReadLeft),
+            MenuItem::action("新表读取格式…", ReadRight),
+        ]),
         Menu::new("窗口").items([
             MenuItem::action("最小化", Minimize),
             MenuItem::action("关闭窗口", Close),
@@ -74,6 +80,8 @@ pub(super) fn listen(root: Stateful<Div>, cx: &mut Context<Desk>) -> Stateful<Di
         }
     }))
     .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
+    .on_action(cx.listener(|this, _: &ReadLeft, window, cx| this.read_settings(0, window, cx)))
+    .on_action(cx.listener(|this, _: &ReadRight, window, cx| this.read_settings(1, window, cx)))
     .on_action(cx.listener(|this, _: &Preferences, window, cx| {
         if this.dialog.is_none() {
             this.open_preferences(window, cx);
