@@ -48,6 +48,13 @@ pub(super) fn key_parts(value: &str, count: usize) -> Option<Vec<String>> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Editor {
+    Columns,
+    Lookup,
+    Fields,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
     Key,
     Ordinal,
@@ -74,12 +81,20 @@ fn hit_counter(hits: &Range<u64>, current: u64) -> String {
     if hits.is_empty() {
         return "没有匹配项".into();
     }
+    let total = hits.end - hits.start;
+    let format_count = |count: u64| {
+        if total >= 100_000_000 {
+            count.to_string()
+        } else {
+            number(count)
+        }
+    };
     let selected = if hits.contains(&current) {
-        number(current - hits.start + 1)
+        format_count(current - hits.start + 1)
     } else {
         "—".into()
     };
-    format!("{selected} / {}", number(hits.end - hits.start))
+    format!("{selected} / {}", format_count(total))
 }
 
 pub(super) struct Query {
@@ -212,18 +227,39 @@ impl Query {
 }
 
 impl Desk {
-    fn editor(&self) -> &Query {
-        if self.review.is_some() {
-            &self.query
-        } else {
-            &self.column_query
+    fn editor(&self, slot: Editor) -> &Query {
+        match slot {
+            Editor::Columns => &self.column_query,
+            Editor::Lookup => &self.query,
+            Editor::Fields => &self.field_query,
         }
     }
-    fn editor_mut(&mut self) -> &mut Query {
-        if self.review.is_some() {
-            &mut self.query
+    fn editor_mut(&mut self, slot: Editor) -> &mut Query {
+        match slot {
+            Editor::Columns => &mut self.column_query,
+            Editor::Lookup => &mut self.query,
+            Editor::Fields => &mut self.field_query,
+        }
+    }
+    fn active_editor(&self, w: &Window) -> Editor {
+        if self.review.is_none() {
+            Editor::Columns
+        } else if self.field_query.focus.is_focused(w) {
+            Editor::Fields
         } else {
-            &mut self.column_query
+            Editor::Lookup
+        }
+    }
+
+    fn active_input(&self, w: &Window) -> &Query {
+        self.editor(self.active_editor(w))
+    }
+
+    fn editor_changed(&mut self, slot: Editor) {
+        match slot {
+            Editor::Fields => self.sync_fields(),
+            Editor::Lookup => self.query_edited(),
+            Editor::Columns => self.sync_columns(),
         }
     }
 
@@ -337,7 +373,8 @@ impl Desk {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let q = self.editor_mut();
+        let slot = self.active_editor(w);
+        let q = self.editor_mut(slot);
         let selected = q.selection();
         match key {
             "a" if cmd => {
@@ -381,7 +418,7 @@ impl Desk {
         w.prevent_default();
         w.notify_text_input_changed(&q.focus);
         if matches!(key, "backspace" | "delete" | "x" | "v") {
-            self.query_edited();
+            self.editor_changed(slot);
         }
         cx.stop_propagation();
         cx.notify();
@@ -389,6 +426,7 @@ impl Desk {
 
     pub(super) fn column_field(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         self.query_field(
+            Editor::Columns,
             "搜索列名".into(),
             i::SEARCH,
             self.column_query.error.is_some(),
@@ -396,34 +434,35 @@ impl Desk {
         )
     }
 
-    fn query_field(
+    pub(super) fn query_field(
         &self,
+        slot: Editor,
         placeholder: String,
         glyph: &'static [u8],
         invalid: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let column = self.review.is_none();
+        let column = slot == Editor::Columns;
         let entity = cx.entity();
         let input = canvas(
             |_, _, _| (),
             move |bounds, _, w, cx| {
-                let focus = entity.read(cx).editor().focus.clone();
+                let focus = entity.read(cx).editor(slot).focus.clone();
                 w.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
                 entity.update(cx, |app, cx| {
-                    app.editor_mut().paint(bounds, &placeholder, w, cx)
+                    app.editor_mut(slot).paint(bounds, &placeholder, w, cx)
                 });
             },
         )
         .w_full()
         .h(px(23.));
         row()
-            .id(if column {
-                "column-filter"
-            } else {
-                "lookup-input"
+            .id(match slot {
+                Editor::Columns => "column-filter",
+                Editor::Lookup => "lookup-input",
+                Editor::Fields => "field-filter",
             })
-            .track_focus(&self.editor().focus)
+            .track_focus(&self.editor(slot).focus)
             .tab_index(0)
             .h(px(34.))
             .bg(rgb(PAPER))
@@ -436,8 +475,8 @@ impl Desk {
             .gap(px(8.))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|app, event: &gpui::MouseDownEvent, w, cx| {
-                    let q = app.editor_mut();
+                cx.listener(move |app, event: &gpui::MouseDownEvent, w, cx| {
+                    let q = app.editor_mut(slot);
                     q.focus.focus(w, cx);
                     if event.click_count >= 2 {
                         q.anchor = 0;
@@ -452,17 +491,39 @@ impl Desk {
                     cx.notify();
                 }),
             )
-            .on_mouse_move(cx.listener(|app, event: &gpui::MouseMoveEvent, w, cx| {
-                if event.dragging()
-                    && let Some(index) = app.editor().index_at(event.position.x)
-                {
-                    app.editor_mut().caret = index;
-                    w.notify_text_selection_changed(&app.editor().focus);
-                    cx.notify();
-                }
-            }))
+            .on_mouse_move(
+                cx.listener(move |app, event: &gpui::MouseMoveEvent, w, cx| {
+                    if event.dragging()
+                        && let Some(index) = app.editor(slot).index_at(event.position.x)
+                    {
+                        app.editor_mut(slot).caret = index;
+                        w.notify_text_selection_changed(&app.editor(slot).focus);
+                        cx.notify();
+                    }
+                }),
+            )
             .child(icon(glyph, 16.).text_color(rgb(MUTED)))
             .child(row().flex_1().overflow_hidden().child(input))
+            .when(
+                slot == Editor::Fields && (!self.field_query.value.is_empty() || invalid),
+                |d| {
+                    d.child(
+                        ghost("fields-clear")
+                            .h(px(26.))
+                            .px(px(4.))
+                            .child("清空")
+                            .tooltip(tip("清空输入，继续筛选字段"))
+                            .on_click(cx.listener(|app, _, w, cx| {
+                                cx.stop_propagation();
+                                app.field_query = Query::new(app.field_query.focus.clone());
+                                app.field_query.focus.focus(w, cx);
+                                w.notify_text_input_changed(&app.field_query.focus);
+                                app.sync_fields();
+                                cx.notify();
+                            })),
+                    )
+                },
+            )
             .when(column, |d| {
                 if self.column_query.value.is_empty() && !invalid {
                     d.child(text(
@@ -577,6 +638,7 @@ impl Desk {
             )
             .child(
                 self.query_field(
+                    Editor::Lookup,
                     placeholder,
                     if key { i::SEARCH } else { i::HASH },
                     invalid.is_some(),
@@ -588,13 +650,13 @@ impl Desk {
             .child(
                 row()
                     .flex_none()
-                    .w(px(if self.compact { 232. } else { 270. }))
+                    .w(px(if self.compact { 248. } else { 270. }))
                     .justify_end()
                     .gap(px(6.))
                     .child(
                         text(
-                            hint,
-                            13.,
+                            hint.clone(),
+                            if hint.len() > 18 && found { 12. } else { 13. },
                             if invalid.is_some() {
                                 RED
                             } else if found {
@@ -605,6 +667,8 @@ impl Desk {
                                 MUTED
                             },
                         )
+                        .id("lookup-status")
+                        .tooltip(tip(hint))
                         .truncate()
                         .when(found, |d| {
                             d.bg(rgb(MINT)).px(px(8.)).py(px(2.)).rounded(px(5.))
@@ -669,22 +733,25 @@ impl EntityInputHandler for Desk {
         &mut self,
         range: Range<usize>,
         actual: &mut Option<Range<usize>>,
-        _: &mut Window,
+        w: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let range = from_utf16(&self.editor().value, range);
-        *actual = Some(to_utf16(&self.editor().value, range.clone()));
-        Some(self.editor().value[range].to_owned())
+        let range = from_utf16(&self.active_input(w).value, range);
+        *actual = Some(to_utf16(&self.active_input(w).value, range.clone()));
+        Some(self.active_input(w).value[range].to_owned())
     }
     fn selected_text_range(
         &mut self,
         _: bool,
-        _: &mut Window,
+        w: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         Some(UTF16Selection {
-            range: to_utf16(&self.editor().value, self.editor().selection()),
-            reversed: self.editor().anchor > self.editor().caret,
+            range: to_utf16(
+                &self.active_input(w).value,
+                self.active_input(w).selection(),
+            ),
+            reversed: self.active_input(w).anchor > self.active_input(w).caret,
         })
     }
     fn set_selected_text_range(
@@ -693,24 +760,25 @@ impl EntityInputHandler for Desk {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let selected = from_utf16(&self.editor().value, range);
-        self.editor_mut().anchor = selected.start;
-        self.editor_mut().caret = selected.end;
-        w.notify_text_selection_changed(&self.editor().focus);
+        let q = self.editor_mut(self.active_editor(w));
+        let selected = from_utf16(&q.value, range);
+        q.anchor = selected.start;
+        q.caret = selected.end;
+        w.notify_text_selection_changed(&q.focus);
         cx.notify();
     }
-    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
-        Some(self.editor().value.encode_utf16().count())
+    fn text_length_utf16(&mut self, w: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.active_input(w).value.encode_utf16().count())
     }
-    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.editor()
+    fn marked_text_range(&self, w: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.active_input(w)
             .marked
             .clone()
-            .map(|r| to_utf16(&self.editor().value, r))
+            .map(|r| to_utf16(&self.active_input(w).value, r))
     }
     fn unmark_text(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.editor_mut().marked = None;
-        w.notify_text_input_changed(&self.editor().focus);
+        self.editor_mut(self.active_editor(w)).marked = None;
+        w.notify_text_input_changed(&self.active_input(w).focus);
         cx.notify();
     }
     fn replace_text_in_range(
@@ -720,9 +788,10 @@ impl EntityInputHandler for Desk {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.editor_mut().change(range, value, false, None);
-        self.query_edited();
-        w.notify_text_input_changed(&self.editor().focus);
+        let slot = self.active_editor(w);
+        self.editor_mut(slot).change(range, value, false, None);
+        self.editor_changed(slot);
+        w.notify_text_input_changed(&self.active_input(w).focus);
         cx.notify();
     }
     fn replace_and_mark_text_in_range(
@@ -733,20 +802,21 @@ impl EntityInputHandler for Desk {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.editor_mut().change(range, value, true, selected);
-        self.query_edited();
-        w.notify_text_input_changed(&self.editor().focus);
+        let slot = self.active_editor(w);
+        self.editor_mut(slot).change(range, value, true, selected);
+        self.editor_changed(slot);
+        w.notify_text_input_changed(&self.active_input(w).focus);
         cx.notify();
     }
     fn bounds_for_range(
         &mut self,
         range: Range<usize>,
         _: Bounds<Pixels>,
-        _: &mut Window,
+        w: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let (b, line) = self.editor().layout.as_ref()?;
-        let selection = from_utf16(&self.editor().value, range);
+        let (b, line) = self.active_input(w).layout.as_ref()?;
+        let selection = from_utf16(&self.active_input(w).value, range);
         Some(Bounds::from_corners(
             point(b.left() + line.x_for_index(selection.start), b.top()),
             point(b.left() + line.x_for_index(selection.end), b.bottom()),
@@ -766,12 +836,12 @@ impl EntityInputHandler for Desk {
     fn character_index_for_point(
         &mut self,
         p: Point<Pixels>,
-        _: &mut Window,
+        w: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        self.editor()
+        self.active_input(w)
             .index_at(p.x)
-            .map(|ix| self.editor().value[..ix].encode_utf16().count())
+            .map(|ix| self.active_input(w).value[..ix].encode_utf16().count())
     }
 }
 
@@ -789,6 +859,10 @@ mod tests {
         assert_eq!(hit_target(&hits, 0, false), Some(99));
         assert_eq!(hit_counter(&hits, 0), "— / 146");
         assert_eq!(hit_counter(&hits, 100), "2 / 146");
+        assert_eq!(
+            hit_counter(&(1..1_000_000_000), 999_999_999),
+            "999999999 / 999999999"
+        );
         assert_eq!(hit_target(&(0..0), 1, true), None);
         assert_eq!(hit_target(&(1..2), 1, true), Some(1));
         assert_eq!(hit_target(&(1..2), 1, false), Some(1));

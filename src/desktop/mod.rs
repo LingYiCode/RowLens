@@ -1,6 +1,7 @@
 //! Native RowLens workspace. Views render only the current preview or result page.
 
 mod dialogs;
+mod fields;
 mod icons;
 mod key_model;
 mod key_panel;
@@ -145,6 +146,7 @@ struct Desk {
     order_scroll: UniformListScrollHandle,
     columns: key_model::ColumnFilter,
     column_query: lookup::Query,
+    field_query: lookup::Query,
     checks: [key_model::SampleCheck; 2],
     preview_index: usize,
     preview_scroll: UniformListScrollHandle,
@@ -192,6 +194,7 @@ impl Desk {
             order_scroll: UniformListScrollHandle::default(),
             columns: key_model::ColumnFilter::default(),
             column_query: lookup::Query::new(cx.focus_handle()),
+            field_query: lookup::Query::new(cx.focus_handle()),
             checks: Default::default(),
             preview_index: 0,
             preview_scroll: UniformListScrollHandle::default(),
@@ -290,6 +293,12 @@ impl Desk {
             if key == "escape" {
                 self.cancel(cx);
             }
+        } else if self.review.is_some()
+            && (cmd && stroke.modifiers.shift && key == "f"
+                || self.field_query.focus.is_focused(window)
+                || key == "escape" && self.fields_open() && !self.query.focus.is_focused(window))
+        {
+            self.fields_key(key, cmd, stroke.modifiers.shift, window, cx);
         } else if self.review.is_some()
             && (key == "f3"
                 || self.lookup_mode().is_some()
@@ -442,6 +451,17 @@ impl Render for Desk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
         let compact_header = viewport.width < px(1020.) || viewport.height < px(705.);
+        if self.compact != compact_header
+            && let Some(r) = &mut self.review
+        {
+            let row = r.rows.get(r.selected);
+            r.fields.remember(row);
+            r.fields.project(r.comparison.headers.len(), row, true);
+            if row.is_some() {
+                r.scroll
+                    .scroll_to_item(r.selected, gpui::ScrollStrategy::Nearest);
+            }
+        }
         self.compact = compact_header;
         if self.review.is_none() {
             self.sync_columns();
@@ -454,6 +474,7 @@ impl Render for Desk {
         } else if window.focused(cx).is_none()
             || self.modal_focus.contains_focused(window, cx)
             || self.query.focus.is_focused(window) && self.lookup_mode().is_none()
+            || self.field_query.focus.is_focused(window) && !self.fields_open()
             || ((self.job.is_some() || self.review.is_some() || self.headers().is_empty())
                 && (self.column_query.focus.is_focused(window)
                     || self.order_focus.is_focused(window)))

@@ -266,6 +266,7 @@ impl Desk {
             }
             Ok(Output::Compared(comparison, rows)) => {
                 self.begin_transition();
+                self.field_query = super::lookup::Query::new(self.field_query.focus.clone());
                 self.review = Some(Review::new(comparison, rows, took));
             }
             Ok(Output::Page {

@@ -82,9 +82,30 @@ impl Desk {
                 self.filter(None, cx)
             }
             11 if source == Some(10) && r.selected == 5 && r.hits == Some(3..6) => {
+                self.open_fields(w, cx);
+                self.replace_and_mark_text_in_range(None, "商品", None, w, cx);
+                self.fields_key("down", false, false, w, cx);
+                self.replace_text_in_range(None, "商品", w, cx);
+            }
+            12 if source == Some(10)
+                && self.field_query.focus.is_focused(w)
+                && r.fields.view(r.current()).get(0) == Some(2)
+                && self.query.value == "SO-240112" =>
+            {
+                self.fields_key("down", false, false, w, cx)
+            }
+            13 if r.selected == 6
+                && r.hits == Some(3..6)
+                && self.field_query.focus.is_focused(w)
+                && r.fields.view(r.current()).get(0) == Some(2) =>
+            {
+                self.fields_key("up", false, false, w, cx)
+            }
+            14 if source == Some(10) && r.hits == Some(3..6) => {
+                self.fields_key("escape", false, false, w, cx);
                 self.smoke_query(Mode::Key, "missing", w, cx);
             }
-            12 if source == Some(10) && r.hits == Some(0..0) && self.query.focus.is_focused(w) => {
+            15 if source == Some(10) && r.hits == Some(0..0) && self.query.focus.is_focused(w) => {
                 complete.set(true);
                 cx.quit();
             }

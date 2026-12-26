@@ -7,7 +7,7 @@ use gpui::{
 };
 use reconcile::{Comparison, Difference, Kind, Row};
 
-use super::{Desk, dialogs::Dialog, icons as i, lookup::Mode, style::*};
+use super::{Desk, dialogs::Dialog, fields::Fields, icons as i, lookup::Mode, style::*};
 
 const FILTERS: [Option<Kind>; 5] = [
     None,
@@ -66,8 +66,7 @@ pub(super) struct Review {
     key_indices: Vec<usize>,
     is_key: Vec<bool>,
     summary_column: Option<usize>,
-    changed_only: bool,
-    detail_scroll: UniformListScrollHandle,
+    pub(super) fields: Fields,
     took: Duration,
 }
 
@@ -89,6 +88,7 @@ impl Review {
             is_key[index] = true;
         }
         let summary_column = is_key.iter().position(|v| !*v);
+        let fields = Fields::new(comparison.headers.len(), rows.first());
         Self {
             comparison,
             is_key,
@@ -102,8 +102,7 @@ impl Review {
             hits: None,
             scroll: Default::default(),
             key_indices,
-            changed_only: false,
-            detail_scroll: Default::default(),
+            fields,
             painted: Cell::new(false),
         }
     }
@@ -118,17 +117,24 @@ impl Review {
         if self.kind != kind {
             self.hits = None;
         }
+        self.fields.remember(self.rows.get(self.selected));
         self.rows = rows;
         self.kind = kind;
         self.offset = offset;
         self.scroll = Default::default();
-        self.select(selected);
+        self.apply_selection(selected);
     }
 
     pub(super) fn select(&mut self, ix: usize) {
+        self.fields.remember(self.rows.get(self.selected));
+        self.apply_selection(ix);
+    }
+
+    fn apply_selection(&mut self, ix: usize) {
         self.selected = ix;
         self.painted.set(false);
-        self.detail_scroll = Default::default();
+        self.fields
+            .project(self.comparison.headers.len(), self.rows.get(ix), false);
         if !self.rows.is_empty() {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         }
@@ -190,7 +196,7 @@ impl Review {
         .map(|r| r.and_then(|r| r.values.get(index)).map(String::as_str))
     }
 
-    fn summary_cell(&self, d: &Difference, label: &str) -> Div {
+    fn summary_cell(&self, d: &Difference, label: &str, narrow: bool) -> Div {
         let summary = row().flex_1().gap(px(5.)).overflow_hidden();
         if let Some(&i) = d.changed.first() {
             let value =
@@ -199,16 +205,47 @@ impl Review {
                     Some("") => "空值".to_string(),
                     Some(s) => compact(s, 36),
                 };
+            let old = value(d.left.as_ref());
+            let new = value(d.right.as_ref());
+            let name = self.field_name(i);
+            // Prefer one legible field name over several adjacent ellipses.
+            // Count CJK glyphs as two columns and leave room for the arrow.
+            let units = |text: &str| {
+                text.chars()
+                    .map(|c| if c.is_ascii() { 1 } else { 2 })
+                    .sum::<usize>()
+            };
+            let budget = if narrow {
+                14
+            } else if d.changed.len() > 1 {
+                15
+            } else {
+                21
+            };
+            if narrow && d.changed.len() > 1
+                || units(&name) + units(&old) + units(&new) > budget
+                || units(&name) > budget / 2
+            {
+                let full = self
+                    .comparison
+                    .headers
+                    .get(i)
+                    .map_or(name.as_str(), String::as_str);
+                return summary.child(super::setup::header_label(full, TEXT)).when(
+                    d.changed.len() > 1,
+                    |row| {
+                        row.child(
+                            text(format!("等 {} 列", d.changed.len()), 12., MUTED).flex_none(),
+                        )
+                    },
+                );
+            }
             return summary
-                .child(
-                    text(self.field_name(i), 13., MUTED)
-                        .max_w(relative(0.32))
-                        .truncate(),
-                )
-                .child(text(value(d.left.as_ref()), 13., PURPLE).truncate())
+                .child(text(name, 13., MUTED).max_w(relative(0.32)).truncate())
+                .child(text(old, 13., PURPLE).truncate())
                 .child(icon(i::ARROW_RIGHT, 12.).text_color(rgb(MUTED)))
                 .child(
-                    text(value(d.right.as_ref()), 13., GREEN)
+                    text(new, 13., GREEN)
                         .font_weight(FontWeight::MEDIUM)
                         .truncate(),
                 )
@@ -277,7 +314,7 @@ impl Desk {
         }
     }
 
-    fn move_row(&mut self, forward: bool, page: bool, cx: &mut Context<Self>) {
+    pub(super) fn move_row(&mut self, forward: bool, page: bool, cx: &mut Context<Self>) {
         if self.blocking_job() {
             return;
         }
@@ -635,7 +672,7 @@ impl Desk {
                             }),
                     )
                     .child(row().w(px(76.)).child(badge(d.kind)))
-                    .child(r.summary_cell(d, &summary)),
+                    .child(r.summary_cell(d, &summary, self.compact)),
             )
             .tooltip(tip(format!("{key}   ·   {summary}")))
             .on_click(cx.listener(move |view, _, w, cx| {
@@ -662,21 +699,19 @@ impl Desk {
             .overflow_hidden();
         let Some(change) = r.current() else {
             return base
-                .justify_center()
-                .items_center()
-                .gap(px(12.))
-                .child(icon(i::LIST_CHECKS, 30.).text_color(rgb(MUTED)))
-                .child(text("该分类没有可查看的记录", 14., MUTED));
+                .child(
+                    col()
+                        .flex_1()
+                        .justify_center()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(icon(i::LIST_CHECKS, 30.).text_color(rgb(MUTED)))
+                        .child(text("该分类没有可查看的记录", 14., MUTED)),
+                )
+                .child(self.field_tools(r, cx));
         };
-        let only = change.kind == Kind::Changed && r.changed_only;
-        let count = if only {
-            change.changed.len()
-        } else {
-            r.comparison
-                .headers
-                .len()
-                .max(source_row(change).map_or(0, |r| r.values.len()))
-        };
+        let only = change.kind == Kind::Changed && r.fields.changed_only;
+        let count = r.fields.view(Some(change)).len();
         base.child(
             col()
                 .flex_none()
@@ -712,8 +747,10 @@ impl Desk {
                                     .child(text("只看变化", 13., TEXT))
                                     .on_click(cx.listener(|app, _, _, cx| {
                                         if let Some(r) = &mut app.review {
-                                            r.changed_only = !r.changed_only;
-                                            r.detail_scroll = Default::default();
+                                            r.fields.toggle_changed(
+                                                r.comparison.headers.len(),
+                                                r.rows.get(r.selected),
+                                            );
                                             cx.notify();
                                         }
                                     })),
@@ -759,51 +796,53 @@ impl Desk {
                     .truncate(),
                 ),
         )
-        .child(
-            uniform_list(
-                "detail",
-                count,
-                cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
-                    let Some(r) = &app.review else { return vec![] };
-                    let Some(change) = r.current() else {
-                        return vec![];
-                    };
-                    range
-                        .map(|idx| {
-                            let index = if only { change.changed[idx] } else { idx };
-                            app.field_item(r, index, change.changed.contains(&index), cx)
-                        })
-                        .collect()
-                }),
+        .when(count > 0 && self.field_query.error.is_none(), |panel| {
+            panel.child(
+                uniform_list(
+                    "detail",
+                    count,
+                    cx.processor(|app, range: std::ops::Range<usize>, _, cx| {
+                        let Some(r) = &app.review else { return vec![] };
+                        let Some(change) = r.current() else {
+                            return vec![];
+                        };
+                        let fields = r.fields.view(Some(change));
+                        range
+                            .filter_map(|position| fields.get(position))
+                            .map(|index| {
+                                app.field_item(
+                                    r,
+                                    index,
+                                    change.changed.binary_search(&index).is_ok(),
+                                    cx,
+                                )
+                            })
+                            .collect()
+                    }),
+                )
+                .track_scroll(&r.fields.scroll)
+                .with_decoration(super::scroll::Scrollbar::new(&r.fields.scroll, cx))
+                .flex_1()
+                .min_h_0()
+                .w_full(),
             )
-            .track_scroll(&r.detail_scroll)
-            .with_decoration(super::scroll::Scrollbar::new(&r.detail_scroll, cx))
-            .flex_1()
-            .min_h_0()
-            .w_full(),
-        )
-        .child(
-            row()
-                .flex_none()
-                .h(px(46.))
-                .border_t_1()
-                .border_color(rgb(LINE))
-                .px(px(12.))
-                .gap(px(6.))
-                .child(
-                    text("点击字段查看或复制原值", 12., MUTED)
-                        .truncate()
-                        .flex_1(),
-                )
-                .child(
-                    symbol("row-up", i::ARROW_UP, "上一条列表记录   ↑")
-                        .on_click(cx.listener(|app, _, _, cx| app.move_row(false, false, cx))),
-                )
-                .child(
-                    symbol("row-down", i::ARROW_DOWN, "下一条列表记录   ↓")
-                        .on_click(cx.listener(|app, _, _, cx| app.move_row(true, false, cx))),
-                ),
-        )
+        })
+        .when(count == 0 || self.field_query.error.is_some(), |panel| {
+            panel.child(col().flex_1().items_center().justify_center().child(text(
+                self.field_query.error.unwrap_or(if only {
+                    "变化字段中没有匹配项"
+                } else {
+                    "没有匹配的字段名"
+                }),
+                13.,
+                if self.field_query.error.is_some() {
+                    RED
+                } else {
+                    MUTED
+                },
+            )))
+        })
+        .child(self.field_tools(r, cx))
     }
 
     fn field_item(

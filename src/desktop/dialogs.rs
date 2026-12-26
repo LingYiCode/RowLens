@@ -227,6 +227,7 @@ impl Desk {
             ("开始对账", format!("{cmd} + Enter")),
             ("查找匹配键或按列表序号跳转", format!("{cmd} + F / G")),
             ("查找下一条或上一条", "F3  /  Shift + F3".to_owned()),
+            ("筛选字段名", format!("{cmd} + Shift + F")),
             ("切换差异分类", "1  –  5".to_owned()),
             ("切换记录", "↑  ↓".to_owned()),
             ("上一页或下一页", "Page Up / Down".to_owned()),
@@ -236,10 +237,10 @@ impl Desk {
             ("关闭查找或弹窗、取消处理、调整对账", "Esc".to_owned()),
         ];
         col()
-            .gap(px(3.))
+            .gap(px(if self.compact { 1. } else { 3. }))
             .children(entries.into_iter().map(|(name, key)| {
                 row()
-                    .h(px(if self.compact { 22. } else { 26. }))
+                    .h(px(if self.compact { 22. } else { 25. }))
                     .flex_none()
                     .justify_between()
                     .child(text(name, 14., TEXT))
