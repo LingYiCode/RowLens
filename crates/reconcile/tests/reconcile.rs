@@ -1,0 +1,477 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use reconcile::{
+    Comparison, Difference, Error, Input, Kind, Options, Phase, Row, Summary, compare, preview,
+};
+use tempfile::TempDir;
+
+struct Fixture {
+    dir: TempDir,
+    opts: Options,
+}
+
+impl Fixture {
+    fn with_keys(left: impl AsRef<[u8]>, right: impl AsRef<[u8]>, keys: &[&str]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("旧表.csv");
+        let b = dir.path().join("新表.csv");
+        fs::write(&a, left).unwrap();
+        fs::write(&b, right).unwrap();
+        let mut opts = Options::new(
+            Input::new(a),
+            Input::new(b),
+            keys.iter().map(|s| s.to_string()).collect(),
+        );
+        let workspace = dir.path().join("work");
+        fs::create_dir(&workspace).unwrap();
+        opts.temp_dir = Some(workspace);
+        opts.memory_mib = 1;
+        Self { dir, opts }
+    }
+
+    fn new(left: impl AsRef<[u8]>, right: impl AsRef<[u8]>) -> Self {
+        Self::with_keys(left, right, &["id"])
+    }
+
+    fn run(&self) -> Comparison {
+        compare(&self.opts, &AtomicBool::new(false), |_| {}).unwrap()
+    }
+
+    fn ensure_clean(&self) {
+        assert_eq!(
+            fs::read_dir(self.opts.temp_dir.as_ref().unwrap())
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    fn out(&self) -> PathBuf {
+        self.dir.path().join("核对结果.csv")
+    }
+}
+
+fn row(record: u64, values: &[&str]) -> Row {
+    Row {
+        record,
+        values: values.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+#[test]
+fn compares_reordered_columns_and_distinct_composite_keys_as_text() {
+    let f = Fixture::with_keys(
+        "\u{feff}id,line,value,city\r\n001,2,\"a,b\",宁波\r\n1,2,13,北京\r\n1,23,4,合肥\r\n12,3,5,上海\r\n9,1,4,深圳",
+        "city;line;id;value\n厦门;1;4;12\n宁波;2;001;a,b\n杭州;2;1;23\n上海;3;12;5\n合肥;23;1;4\n",
+        &["id", "line"],
+    );
+    let result = f.run();
+    assert_eq!(result.headers, ["id", "line", "value", "city"]);
+    assert_eq!(
+        result.summary,
+        Summary {
+            left_rows: 5,
+            right_rows: 5,
+            added: 1,
+            removed: 1,
+            changed: 1,
+            unchanged: 3,
+            conflicts: 0
+        }
+    );
+    let changes = result.page(Some(Kind::Changed), 0, 5).unwrap();
+    assert_eq!(
+        changes,
+        vec![Difference {
+            kind: Kind::Changed,
+            left: Some(row(3, &["1", "2", "13", "北京"])),
+            right: Some(row(4, &["1", "2", "23", "杭州"])),
+            changed: vec![2, 3],
+            issue: String::new(),
+        }]
+    );
+    assert_eq!(
+        result.page(Some(Kind::Added), 0, 5).unwrap()[0].right,
+        Some(row(2, &["4", "1", "12", "厦门"]))
+    );
+    assert_eq!(
+        result.page(Some(Kind::Removed), 0, 5).unwrap()[0].left,
+        Some(row(6, &["9", "1", "4", "深圳"]))
+    );
+    assert!(result.page(None, u64::MAX, usize::MAX).unwrap().is_empty());
+    assert!(result.page(None, 0, 0).unwrap().is_empty());
+    drop(result);
+    f.ensure_clean();
+}
+
+#[test]
+fn previews_embedded_newlines_empty_values_and_escaped_quotes() {
+    let f = Fixture::new(
+        "\u{feff}id\t\"name,;|\"\tvalue\r\n\r\n1\t\"a\r\nb\"\"2\"\t\r\n2\t\t3\r\n3\t\"\"\t4",
+        "",
+    );
+    let p = preview(&f.opts.left, 2).unwrap();
+    assert_eq!(p.delimiter, b'\t');
+    assert_eq!(p.headers, ["id", "name,;|", "value"]);
+    assert_eq!(p.bytes, fs::metadata(&f.opts.left.path).unwrap().len());
+    assert_eq!(
+        p.rows,
+        [row(2, &["1", "a\r\nb\"2", ""]), row(3, &["2", "", "3"])]
+    );
+    assert!(preview(&f.opts.left, 0).unwrap().rows.is_empty());
+}
+
+#[test]
+fn handles_escaped_quotes_and_crlf_across_read_buffers() {
+    let mut input = "id,value\r\n1,\"".to_string();
+    let letters = 256 * 1024 - 1 - input.len();
+    input.push_str(&"x".repeat(letters));
+    input.push_str("\"\"y\r\nend\"\r\n2,plain\r\n");
+    let f = Fixture::new(&input, &input);
+    let p = preview(&f.opts.left, 2).unwrap();
+    assert_eq!(p.rows.len(), 2);
+    assert_eq!(
+        p.rows[0].values[1],
+        format!("{}\"y\r\nend", "x".repeat(letters))
+    );
+    assert_eq!(p.rows[1], row(3, &["2", "plain"]));
+    assert_eq!(f.run().summary.unchanged, 2);
+}
+
+#[test]
+fn handles_independent_delimiters_literal_separator_in_header_and_legacy_cr() {
+    let mut f = Fixture::new("id;name,x\r1;a\r2;b\r", "name,x|id\rb|2\ra|1\r");
+    f.opts.left.delimiter = Some(b';');
+    f.opts.right.delimiter = Some(b'|');
+    assert_eq!(f.run().summary.unchanged, 2);
+    f.opts.left.delimiter = Some(b'"');
+    assert!(preview(&f.opts.left, 3).is_err());
+}
+
+#[test]
+fn isolates_duplicate_blank_and_bad_width_rows_including_valid_peers() {
+    let f = Fixture::new(
+        "id,v\n1,x\n1,y\n2,z\n3,wrong\n4\n,empty\n5,good\n6,ok\n7,ok\n8,ok",
+        "v,id\nx,1\ny,2\nz,2\nwrong,3,EXTRA\n4,4\nempty,\nvalid,5\nok,6\nblank,   \nmore,8\nmore,8",
+    );
+    let r = f.run();
+    let rows = r.page(Some(Kind::Conflict), 0, usize::MAX).unwrap();
+    assert_eq!(
+        r.summary,
+        Summary {
+            left_rows: 10,
+            right_rows: 11,
+            added: 0,
+            removed: 1,
+            changed: 1,
+            conflicts: 16,
+            unchanged: 1
+        }
+    );
+    assert_eq!(rows.len(), 16);
+    assert!(
+        rows.iter()
+            .all(|r| (r.left.is_none() ^ r.right.is_none()) && !r.issue.is_empty())
+    );
+    assert_eq!(
+        rows.iter().filter(|r| r.issue.contains("重复键")).count(),
+        9
+    );
+    assert_eq!(
+        rows.iter().filter(|r| r.issue.contains("主键为空")).count(),
+        3
+    );
+    assert_eq!(
+        rows.iter().filter(|r| r.issue.contains("另一侧")).count(),
+        2
+    );
+    assert!(rows.iter().any(
+        |r| r.right == Some(row(5, &["3", "wrong", "EXTRA"])) && r.issue.contains("实际 3 列")
+    ));
+    assert!(
+        rows.iter()
+            .any(|r| r.left == Some(row(6, &["4", ""])) && r.issue.contains("实际 1 列"))
+    );
+}
+
+#[test]
+fn rejects_invalid_headers_invalid_utf8_and_ambiguous_quote_framing() {
+    for (bad, hint) in [
+        (b"".as_slice(), "没有表头"),
+        (b"id,id\n1,2", "列名重复"),
+        (b"id,   \n1,2", "缺少列名"),
+        (b"id,v\n1,\"open", "引号未闭合"),
+        (b"id,v\n1,\"a\"x", "引号"),
+        (b"id,v\n1,a\"x\"", "引号"),
+        (b"id,v\n1,\xff", "UTF-8"),
+        (b"id,k\n1,x", "缺少列"),
+        (b"id,v,extra\n1,x,l", "请先对齐列名"),
+    ] {
+        let f = Fixture::new("id,v\n1,ok", bad);
+        let e = compare(&f.opts, &AtomicBool::new(false), |_| {}).unwrap_err();
+        assert!(e.to_string().contains(hint), "{e}");
+        f.ensure_clean();
+    }
+}
+
+#[test]
+fn rejects_empty_missing_or_repeated_keys_and_invalid_memory_budget() {
+    let mut f = Fixture::new("id,v\n", "id,v\n");
+    for keys in [
+        vec![],
+        vec!["absent".to_string()],
+        vec!["id".to_string(), "id".to_string()],
+    ] {
+        f.opts.keys = keys;
+        assert!(compare(&f.opts, &AtomicBool::new(false), |_| {}).is_err());
+        f.ensure_clean();
+    }
+    f.opts.keys = vec!["id".into()];
+    f.opts.memory_mib = 0;
+    assert!(compare(&f.opts, &AtomicBool::new(false), |_| {}).is_err());
+    f.ensure_clean();
+}
+
+#[test]
+fn recognizes_header_only_files_and_exports_just_the_schema() {
+    let f = Fixture::new("id", "id\n");
+    let r = f.run();
+    assert_eq!(r.summary, Summary::default());
+    assert!(r.page(None, 0, 100).unwrap().is_empty());
+    r.export_csv(&f.out(), None, true, &AtomicBool::new(false), |_| {})
+        .unwrap();
+    let mut reader = csv::Reader::from_path(f.out()).unwrap();
+    assert_eq!(reader.headers().unwrap().len(), 8);
+    assert_eq!(reader.records().count(), 0);
+}
+
+#[test]
+fn supports_quoted_empty_single_column_keys_without_ignoring_them() {
+    let f = Fixture::new("id\r\n\"\"\r\n01\r\n", "id\r\n1\r\n");
+    let result = f.run();
+    assert_eq!(result.summary.conflicts, 1);
+    assert_eq!(result.summary.added, 1);
+    assert_eq!(result.summary.removed, 1);
+    assert_eq!(result.summary.unchanged, 0);
+}
+
+fn read_csv(path: &Path) -> Vec<csv::StringRecord> {
+    csv::Reader::from_path(path)
+        .unwrap()
+        .records()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+}
+
+#[test]
+fn exports_safe_and_verbatim_modes_without_touching_inputs() {
+    let f = Fixture::new(
+        "id,备注,qty\n1,\"=A1+B1\",+5\n2, @sum,-20\n4,\tcmd,0\n",
+        "qty,备注,id\n+5,\"一,二\n三\",1\n7,＋1,2\n1,added,3\n",
+    );
+    let r = f.run();
+    let before = fs::read(&f.opts.left.path).unwrap();
+    let save =
+        |p: &Path, filter, safe| r.export_csv(p, filter, safe, &AtomicBool::new(false), |_| {});
+    assert!(save(&f.opts.left.path, None, true).is_err());
+    assert_eq!(fs::read(&f.opts.left.path).unwrap(), before);
+    save(&f.out(), None, true).unwrap();
+    let output = fs::read(f.out()).unwrap();
+    assert!(output.starts_with(b"\xef\xbb\xbf"));
+    assert!(output.ends_with(b"\r\n"));
+    let rows = read_csv(&f.out());
+    assert_eq!(rows.len(), 4);
+    assert_eq!(&rows[0][7], "'=A1+B1");
+    assert_eq!(&rows[0][8], "'+5");
+    assert_eq!(&rows[0][10], "一,二\n三");
+    assert_eq!(&rows[1][7], "' @sum");
+    assert_eq!(&rows[1][8], "'-20");
+    assert_eq!(&rows[1][10], "'＋1");
+    assert_eq!(&rows[3][7], "'\tcmd");
+    assert!(save(&f.out(), Some(Kind::Changed), false).is_err());
+    assert_eq!(fs::read(f.out()).unwrap(), output);
+
+    let raw = f.dir.path().join("raw.csv");
+    save(&raw, Some(Kind::Changed), false).unwrap();
+    let raw = read_csv(&raw);
+    assert_eq!(raw.len(), 2);
+    assert_eq!(&raw[0][7], "=A1+B1");
+    assert_eq!(&raw[1][8], "-20");
+}
+
+#[test]
+fn reports_progress_and_cancels_cleanly_at_each_phase() {
+    let f = Fixture::new("id,v\n1,x\n2,a\n", "id,v\n1,y\n3,b\n");
+    for phase in [Phase::ReadLeft, Phase::ReadRight, Phase::Merge] {
+        let stop = AtomicBool::new(false);
+        let r = compare(&f.opts, &stop, |p| {
+            if p.phase == phase {
+                stop.store(true, Ordering::Relaxed);
+            }
+        });
+        assert!(matches!(r, Err(Error::Cancelled)));
+        f.ensure_clean();
+    }
+    let mut progress = Vec::new();
+    let result = compare(&f.opts, &AtomicBool::new(false), |p| progress.push(p)).unwrap();
+    for phase in [Phase::ReadLeft, Phase::ReadRight, Phase::Merge] {
+        let events: Vec<_> = progress.iter().filter(|p| p.phase == phase).collect();
+        assert_eq!(events[0].done, 0);
+        assert_eq!(events.last().unwrap().fraction(), 1.);
+        assert!(events.windows(2).all(|p| p[0].done <= p[1].done));
+    }
+    let stop = AtomicBool::new(false);
+    let before = fs::read_dir(f.dir.path()).unwrap().count();
+    let attempt = result.export_csv(&f.out(), None, true, &stop, |p| {
+        assert_eq!(p.phase, Phase::Export);
+        if p.done > 0 {
+            stop.store(true, Ordering::Relaxed);
+        }
+    });
+    assert!(matches!(attempt, Err(Error::Cancelled)));
+    assert!(!f.out().exists());
+    assert_eq!(before, fs::read_dir(f.dir.path()).unwrap().count());
+    drop(result);
+    f.ensure_clean();
+}
+
+#[test]
+fn source_changes_mid_run_are_detected() {
+    let f = Fixture::new("id,v\n1,a\n", "id,v\n1,a\n");
+    let result = compare(&f.opts, &AtomicBool::new(false), |p| {
+        if p.phase == Phase::ReadRight && p.done == 0 {
+            fs::write(&f.opts.left.path, "id,v\n1,changed").unwrap();
+        }
+    });
+    assert!(result.unwrap_err().to_string().contains("发生变化"));
+    f.ensure_clean();
+}
+
+#[test]
+fn pages_independently_from_multiple_threads_after_sources_disappear() {
+    let f = Fixture::new("id,v\n1,a\n3,d\n", "id,v\n1,b\n2,c\n");
+    let result = Arc::new(f.run());
+    fs::remove_file(&f.opts.left.path).unwrap();
+    fs::remove_file(&f.opts.right.path).unwrap();
+    let handles: Vec<_> = [Kind::Added, Kind::Removed, Kind::Changed]
+        .into_iter()
+        .map(|kind| {
+            let result = result.clone();
+            std::thread::spawn(move || {
+                let rows = result.page(Some(kind), 0, 10).unwrap();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].kind, kind);
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    drop(result);
+    f.ensure_clean();
+}
+
+#[cfg(unix)]
+#[test]
+fn scratch_data_is_not_world_readable() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new("id,v\n1,x\n", "id,v\n1,y\n");
+    let result = f.run();
+    let dir = fs::read_dir(f.opts.temp_dir.as_ref().unwrap())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+    for entry in fs::read_dir(dir.path()).unwrap() {
+        assert_eq!(
+            entry.unwrap().metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    drop(result);
+    f.ensure_clean();
+}
+
+#[test]
+fn removes_spilled_runs_after_malformed_input() {
+    let f = Fixture::new(
+        format!("id,v\n{}", "1,foo\n".repeat(40_000)),
+        "id,v\n1,\"unclosed",
+    );
+    let result = compare(&f.opts, &AtomicBool::new(false), |p| {
+        if p.phase == Phase::ReadRight {
+            let dir = fs::read_dir(f.opts.temp_dir.as_ref().unwrap())
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap();
+            assert!(fs::read_dir(dir.path()).unwrap().count() > 0);
+        }
+    });
+    assert!(result.unwrap_err().to_string().contains("引号未闭合"));
+    f.ensure_clean();
+}
+
+#[test]
+fn cancellation_after_spilling_and_failed_export_do_not_leave_partial_files() {
+    let f = Fixture::new(format!("id,v\n{}", "1,foo\n".repeat(28_000)), "id,v\n1,x\n");
+    let stop = AtomicBool::new(false);
+    let result = compare(&f.opts, &stop, |p| {
+        if p.phase == Phase::Merge {
+            stop.store(true, Ordering::Relaxed)
+        }
+    });
+    assert!(matches!(result, Err(Error::Cancelled)));
+    f.ensure_clean();
+    let result = f.run();
+    assert_eq!(result.summary.conflicts, 28_001);
+    assert_eq!(
+        result.page(None, 28_000, 1).unwrap()[0].right,
+        Some(row(2, &["1", "x"]))
+    );
+    let initial = fs::read_dir(f.dir.path()).unwrap().count();
+    let export = result.export_csv(&f.out(), None, true, &AtomicBool::new(false), |p| {
+        if p.done == 0 {
+            fs::write(f.out(), b"do not clobber").unwrap();
+        }
+    });
+    assert!(export.is_err());
+    assert_eq!(fs::read(f.out()).unwrap(), b"do not clobber");
+    assert_eq!(fs::read_dir(f.dir.path()).unwrap().count(), initial + 1);
+    drop(result);
+    f.ensure_clean();
+}
+
+#[test]
+fn wide_fields_with_multiple_runs_are_exact_and_pages_are_bounded() {
+    let wide = "a".repeat(2_100_000);
+    let text = format!(
+        "id,v\n{}",
+        (0..9).map(|i| format!("{i},{wide}\n")).collect::<String>()
+    );
+    let f = Fixture::new("id,v", text);
+    let result = f.run();
+    assert_eq!(result.summary.added, 9);
+    let first = result.page(None, 0, usize::MAX).unwrap();
+    assert!(!first.is_empty() && first.len() < 9);
+    let rest = result.page(None, first.len() as u64, 9).unwrap();
+    assert_eq!(first.len() + rest.len(), 9);
+    assert_eq!(rest.last().unwrap().right.as_ref().unwrap().values[1], wide);
+}
+
+#[test]
+fn limits_record_size_and_column_count() {
+    for data in [
+        format!("id,v\n1,{}", "x".repeat(4 << 20)),
+        format!("id,v\n{}", ",".repeat(16384)),
+    ] {
+        let f = Fixture::new(data, "id,v\n");
+        assert!(preview(&f.opts.left, 3).is_err());
+        assert!(compare(&f.opts, &AtomicBool::new(false), |_| {}).is_err());
+        f.ensure_clean();
+    }
+}

@@ -1,0 +1,219 @@
+//! Local, bounded-memory reconciliation for two UTF-8 tables.
+//!
+//! Records are compared as text. In particular, `001` and `1` are distinct.
+//! Dropping the final owner of a comparison removes its temporary index.
+
+mod input;
+mod merge;
+mod pack;
+mod report;
+mod runs;
+mod status;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::Serialize;
+use thiserror::Error;
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("操作已取消")]
+    Cancelled,
+    #[error("{0}")]
+    Invalid(String),
+    #[error("文件操作失败：{0}")]
+    Io(#[from] std::io::Error),
+    #[error("CSV 读写失败：{0}")]
+    Csv(#[from] csv::Error),
+}
+
+fn check_cancel(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Input {
+    pub path: PathBuf,
+    /// Comma, TAB, semicolon, or vertical bar. None detects from the header.
+    pub delimiter: Option<u8>,
+}
+
+impl Input {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            delimiter: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub left: Input,
+    pub right: Input,
+    pub keys: Vec<String>,
+    /// Approximate sort buffer budget in MiB. Excludes I/O and the current row.
+    pub memory_mib: usize,
+    pub temp_dir: Option<PathBuf>,
+}
+
+impl Options {
+    pub fn new(left: Input, right: Input, keys: Vec<String>) -> Self {
+        Self {
+            left,
+            right,
+            keys,
+            memory_mib: 48,
+            temp_dir: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Row {
+    /// Logical CSV record number. Headers are record 1.
+    pub record: u64,
+    pub values: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Preview {
+    pub headers: Vec<String>,
+    pub rows: Vec<Row>,
+    pub delimiter: u8,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+pub enum Kind {
+    Added,
+    Removed,
+    Changed,
+    Conflict,
+}
+
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Added => "新增",
+            Self::Removed => "删除",
+            Self::Changed => "修改",
+            Self::Conflict => "待确认",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Difference {
+    pub kind: Kind,
+    pub left: Option<Row>,
+    pub right: Option<Row>,
+    /// Zero-based positions in Comparison::headers. Populated for Changed.
+    pub changed: Vec<usize>,
+    pub issue: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Summary {
+    pub left_rows: u64,
+    pub right_rows: u64,
+    pub added: u64,
+    pub removed: u64,
+    pub changed: u64,
+    /// Number of individual source records requiring review, not key groups.
+    pub conflicts: u64,
+    pub unchanged: u64,
+}
+
+impl Summary {
+    pub fn total_differences(&self) -> u64 {
+        self.added + self.removed + self.changed + self.conflicts
+    }
+
+    pub fn count(&self, kind: Option<Kind>) -> u64 {
+        match kind {
+            None => self.total_differences(),
+            Some(Kind::Added) => self.added,
+            Some(Kind::Removed) => self.removed,
+            Some(Kind::Changed) => self.changed,
+            Some(Kind::Conflict) => self.conflicts,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Phase {
+    ReadLeft,
+    ReadRight,
+    Merge,
+    Export,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Progress {
+    pub phase: Phase,
+    pub done: u64,
+    pub total: u64,
+    pub left_rows: u64,
+    pub right_rows: u64,
+}
+
+impl Progress {
+    pub fn fraction(&self) -> f32 {
+        if self.total == 0 {
+            0.0
+        } else {
+            (self.done as f64 / self.total as f64).min(1.0) as f32
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Comparison {
+    /// Both sides use the left file's column order.
+    pub headers: Vec<String>,
+    pub keys: Vec<String>,
+    pub summary: Summary,
+    storage: tempfile::TempDir,
+}
+
+/// Read only the header and a bounded sample of data records.
+pub fn preview(input: &Input, limit: usize) -> Result<Preview> {
+    input::preview(input, limit)
+}
+
+pub fn compare(
+    options: &Options,
+    cancel: &AtomicBool,
+    progress: impl FnMut(Progress),
+) -> Result<Comparison> {
+    merge::compare(options, cancel, progress)
+}
+
+impl Comparison {
+    /// None includes all differences. The offset is zero-based within the filter.
+    /// Pages stop at the requested size or the page memory limit, whichever comes first.
+    pub fn page(&self, kind: Option<Kind>, offset: u64, limit: usize) -> Result<Vec<Difference>> {
+        report::page(self, kind, offset, limit)
+    }
+
+    /// Stream records to a new UTF-8 BOM CSV. Refuses to overwrite existing paths.
+    /// Set safe to prefix spreadsheet formula-like cells with an apostrophe.
+    pub fn export_csv(
+        &self,
+        path: &Path,
+        kind: Option<Kind>,
+        safe: bool,
+        cancel: &AtomicBool,
+        progress: impl FnMut(Progress),
+    ) -> Result<()> {
+        report::export(self, path, kind, safe, cancel, progress)
+    }
+}
