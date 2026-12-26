@@ -4,6 +4,7 @@
 //! Dropping the final owner of a comparison removes its temporary index.
 
 mod blocks;
+mod columns;
 mod input;
 mod merge;
 mod pack;
@@ -15,6 +16,7 @@ mod transfer;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub use columns::{ColumnPair, ColumnRules, ColumnScope, ResolvedColumns, resolve_columns};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -201,6 +203,8 @@ pub struct Comparison {
     pub headers: Vec<String>,
     pub keys: Vec<String>,
     pub summary: Summary,
+    /// Present only when explicit column rules were supplied.
+    pub column_scope: Option<ColumnScope>,
     key_columns: Vec<usize>,
     storage: tempfile::TempDir,
 }

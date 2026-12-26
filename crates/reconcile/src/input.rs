@@ -1,7 +1,6 @@
 //! Bounded, strict reader. A malformed quote can swallow subsequent records,
 //! so ambiguous framing is a file error. A wrong field count is a row issue.
 
-use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::ops::Range;
@@ -72,18 +71,7 @@ impl Table {
             return Err(Error::Invalid(format!("{} 没有表头", path.display())));
         }
         t.headers = t.row().values;
-        let mut unique = HashSet::new();
-        for (i, name) in t.headers.iter().enumerate() {
-            if name.trim().is_empty() {
-                return Err(t.invalid(format!("第 {} 列缺少列名", i + 1)));
-            }
-            if !unique.insert(name) {
-                return Err(t.invalid(format!(
-                    "列名重复「{}」",
-                    name.chars().take(80).collect::<String>()
-                )));
-            }
-        }
+        crate::columns::header_index(&t.headers).map_err(|e| t.invalid(e))?;
         Ok(t)
     }
 

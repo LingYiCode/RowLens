@@ -1,4 +1,3 @@
-use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 
 use crate::input::Table;
@@ -6,64 +5,9 @@ use crate::pack::{Packet, key, right};
 use crate::report::{DUPLICATE, PEER_BAD, Writer};
 use crate::runs::{Sorter, Stream};
 use crate::status::Status;
-use crate::{Comparison, Error, Options, Phase, Progress, Result, check_cancel};
-
-struct Layout {
-    left: Vec<usize>,
-    right: Vec<usize>,
-    keys: Vec<usize>,
-}
-
-impl Layout {
-    fn new(left: &[String], right: &[String], keys: &[String]) -> Result<Self> {
-        let by_name: HashMap<_, _> = right
-            .iter()
-            .enumerate()
-            .map(|(idx, name)| (name, idx))
-            .collect();
-        let mut columns = Vec::with_capacity(left.len());
-        for name in left {
-            let Some(&idx) = by_name.get(name) else {
-                return Err(Error::Invalid(format!(
-                    "新表缺少列「{}」，请核对列名和分隔符",
-                    name.chars().take(80).collect::<String>()
-                )));
-            };
-            columns.push(idx);
-        }
-        if left.len() != right.len() {
-            return Err(Error::Invalid(format!(
-                "原表有 {} 列，新表有 {} 列，请先对齐列名",
-                left.len(),
-                right.len()
-            )));
-        }
-        let mut unique = HashSet::new();
-        let mut key_indices = Vec::with_capacity(keys.len());
-        let left_by_name: HashMap<_, _> = left
-            .iter()
-            .enumerate()
-            .map(|(idx, name)| (name, idx))
-            .collect();
-        for name in keys {
-            if !unique.insert(name) {
-                return Err(Error::Invalid("同一主键列不能选择两次".into()));
-            }
-            let Some(&idx) = left_by_name.get(name) else {
-                return Err(Error::Invalid(format!(
-                    "找不到主键列「{}」",
-                    name.chars().take(80).collect::<String>()
-                )));
-            };
-            key_indices.push(idx);
-        }
-        Ok(Self {
-            left: (0..left.len()).collect(),
-            right: columns,
-            keys: key_indices,
-        })
-    }
-}
+use crate::{
+    ColumnRules, Comparison, Error, Options, Phase, Progress, Result, check_cancel, resolve_columns,
+};
 
 fn workspace(options: &Options) -> Result<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
@@ -98,7 +42,12 @@ pub(crate) fn compare(
     }
     let mut left = Table::open(&options.left)?;
     let mut right = Table::open(&options.right)?;
-    let layout = Layout::new(&left.headers, &right.headers, &options.keys)?;
+    let layout = resolve_columns(
+        &left.headers,
+        &right.headers,
+        &options.keys,
+        &ColumnRules::default(),
+    )?;
     let storage = workspace(options)?;
     let dir = storage.path();
     let mut sorter = Sorter::new(dir, options.memory_mib)?;
@@ -159,6 +108,7 @@ pub(crate) fn compare(
         keys: options.keys.clone(),
         key_columns: layout.keys,
         summary,
+        column_scope: None,
         storage,
     })
 }
