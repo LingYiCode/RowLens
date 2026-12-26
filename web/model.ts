@@ -93,15 +93,42 @@ export function columnLabel(report: Report, index: number): string {
   return report.headers[index] ?? `额外字段 ${index - report.headers.length + 1}`;
 }
 
-// Never create an index array proportional to the full width of a record.
-export function fieldPage(report: Report, row: Difference, changedOnly: boolean, start = 0) {
+// Keep at most one page of indexes even for extremely wide records. The
+// anchor is an original column number, independent of either display filter.
+export function fieldPage(
+  report: Report, row: Difference, changedOnly: boolean, start = 0, name = "", anchor?: number,
+) {
   const changes = changedOnly && row.kind === "Changed" ? row.changed : undefined;
-  const count = changes?.length ??
-    Math.max(report.headers.length, row.left?.values.length ?? 0, row.right?.values.length ?? 0);
-  const range = pageRange(count, start, FIELD_PAGE_SIZE);
-  const indexes = changes?.slice(range.start, range.end) ??
-    Array.from({ length: range.end - range.start }, (_, i) => range.start + i);
-  return { ...range, count, indexes };
+  const width = Math.max(report.headers.length, row.left?.values.length ?? 0, row.right?.values.length ?? 0);
+  const size = changes?.length ?? width;
+  const term = name.trim().toLowerCase();
+  const indexAt = (i: number) => changes ? changes[i]! : i;
+  const matches = (i: number) => columnLabel(report, i).toLowerCase().includes(term);
+
+  let count = size;
+  let target = anchor ?? start;
+  if (term || (changes && anchor !== undefined)) {
+    count = 0;
+    if (anchor !== undefined) target = 0;
+    for (let i = 0; i < size; i++) {
+      const index = indexAt(i);
+      if (term && !matches(index)) continue;
+      if (anchor !== undefined && index < anchor) target++;
+      count++;
+    }
+  }
+  target = Math.min(count - 1, target);
+  const range = pageRange(count, target, FIELD_PAGE_SIZE);
+  const indexes: number[] = [];
+  if (term) {
+    for (let i = 0, found = 0; i < size && found < range.end; i++) {
+      const index = indexAt(i);
+      if (matches(index) && found++ >= range.start) indexes.push(index);
+    }
+  } else {
+    for (let i = range.start; i < range.end; i++) indexes.push(indexAt(i));
+  }
+  return { ...range, count, indexes, current: indexes[target - range.start] };
 }
 
 function searchableText(row: Difference): string {

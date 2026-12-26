@@ -75,6 +75,27 @@ test("pages extremely wide records and sparse changes independently", () => {
   assert.deepEqual(fieldPage(report, row, true, 64).indexes, [64_000, 65_000]);
 });
 
+test("filters original column names, intersects changes and restores the field page", () => {
+  const report = sample(1);
+  report.headers = Array.from({ length: 500 }, (_, i) => "Amount " + (i + 1));
+  const row = report.rows[0];
+  row.changed = [7, 399, 449];
+  const match = fieldPage(report, row, true, 0, "amount 450");
+  assert.deepEqual(match.indexes, [449]);
+  const restored = fieldPage(report, row, false, 0, "", match.current);
+  assert.equal(restored.page, 8);
+  assert.equal(restored.current, 449);
+  assert.equal(restored.indexes.length, 52);
+  const filtered = fieldPage(report, row, false, 0, "AMOUNT 4", restored.current);
+  assert.equal(filtered.current, 449);
+  assert.equal(filtered.count, 111);
+  assert.equal(filtered.indexes.length, 64);
+  assert.deepEqual(fieldPage(report, row, true, 0, "451").indexes, []);
+  assert.equal(fieldPage(report, row, false, 0, "unavailable").current, undefined);
+  const extra = sample();
+  assert.deepEqual(fieldPage(extra, extra.rows[3], false, 0, "额外字段").indexes, [7]);
+});
+
 test("limits previews without leaving a dangling high surrogate", () => {
   assert.equal(clip("甲🔍乙", 2), "甲…");
   assert.equal(clip("甲🔍乙", 3), "甲🔍…");

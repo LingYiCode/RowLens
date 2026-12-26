@@ -171,6 +171,11 @@ try {
   const selectBox = await locate("#pages").boundingBox();
   assert.ok(selectBox.x + selectBox.width <= (await locate("#next-page").boundingBox()).x);
   await snapshot("find-320");
+  await click(".data-row[aria-pressed=true]");
+  assert.ok((await locate(".inspector-title h2").boundingBox()).height < 30);
+  await press("Escape");
+  await locate("#sheet").waitFor({ state: "hidden" });
+  await query.focus();
   await press("Enter");
   assert.equal(await locate("#hit").textContent(), "1 / 5,000");
   assert.ok(await focused("#query"));
@@ -205,7 +210,7 @@ try {
   await click(".expand");
   await click("#changes-only");
   await query.fill("末尾");
-  assert.match(await locate("#field-count").textContent(), /搜索范围包含未显示的列/);
+  assert.match(await locate("#field-count").textContent(), /全文搜索含隐藏列/);
   await press("Escape");
   await click("#changes-only");
   assert.equal(await locate("#fields tr").count(), 64);
@@ -216,6 +221,108 @@ try {
   assert.equal(await locate("#field-range").textContent(), "字段 65–128 / 407");
   await click("#field-prev");
   assert.equal(await locate("#field-range").textContent(), "字段 1–64 / 407");
+
+  const ledger = sample(16);
+  for (let i = 8; i <= 500; i++) ledger.headers.push("结算金额 " + i);
+  ledger.headers[450] = "核算依据" + "甲".repeat(320) + "长列名后缀";
+  for (const [i, row] of ledger.rows.entries()) {
+    for (const source of [row.left, row.right]) {
+      if (!source) continue;
+      while (source.values.length < 500) source.values.push("0.00");
+      source.values[449] = (123456 + i) + ".78";
+    }
+  }
+  ledger.rows[0].right.values[449] = "123459.68";
+  ledger.rows[0].changed.push(449);
+  const fieldQuery = locate("#field-query");
+  const firstVisibleField = () => page.evaluate(() => {
+    const top = document.querySelector(".columns thead th").getBoundingClientRect().bottom;
+    return [...document.querySelectorAll("#fields tr")].find(tr => tr.getBoundingClientRect().bottom > top + 1)?.dataset.column;
+  });
+  await open(ledger, "ledger");
+  await query.fill("杭州");
+  assert.equal(await locate("#record-nav").isVisible(), false);
+  await press("Control+Shift+f");
+  assert.ok(await focused("#field-query"));
+  await fieldQuery.fill("结算金额 450");
+  assert.equal(await locate("#fields tr").count(), 1);
+  assert.ok(await locate('#fields tr.modified[data-column="449"]').isVisible());
+  assert.match(await locate("#fields").textContent(), /123459\.68/);
+  await snapshot("field-filter");
+  await press("ArrowDown");
+  assert.ok(await focused("#field-query"));
+  assert.match(await locate("#fields").textContent(), /123457\.78/);
+  assert.equal(await firstVisibleField(), "449");
+  await press("ArrowUp");
+  await press("Enter");
+  assert.ok(await focused('.data-row[aria-pressed="true"]'));
+  assert.equal(await fieldQuery.inputValue(), "结算金额 450");
+  await press("Control+Shift+f");
+  assert.ok(await fieldQuery.evaluate(node => node.selectionEnd - node.selectionStart === node.value.length));
+  await press("Escape");
+  assert.equal(await query.inputValue(), "杭州");
+  assert.ok(await focused("#field-open"));
+  assert.equal(await locate("#field-range").textContent(), "字段 449–500 / 500");
+  assert.equal(await firstVisibleField(), "449");
+  await press("ArrowDown");
+  assert.equal(await firstVisibleField(), "449");
+  await press("ArrowUp");
+  await click(".category.Changed");
+  await click("#field-open");
+  await fieldQuery.fill("450");
+  await fieldQuery.evaluate(node => {
+    node.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    node.value = "输入法";
+    node.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+    for (const key of ["Enter", "Escape", "ArrowDown"]) {
+      node.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, isComposing: true, key }));
+    }
+  });
+  assert.equal(await firstVisibleField(), "449");
+  assert.equal(await locate("#hit").textContent(), "1 / 4");
+  await fieldQuery.evaluate(node => {
+    node.value = "450";
+    node.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+  });
+  await click("#changes-only");
+  assert.equal(await firstVisibleField(), "449");
+  await press("Control+Shift+f");
+  await press("ArrowDown");
+  assert.match(await locate(".no-fields").textContent(), /匹配的字段没有变化/);
+  await snapshot("field-unchanged");
+  await click(".no-fields button");
+  assert.ok(await focused("#field-query"));
+  assert.equal(await firstVisibleField(), "449");
+  assert.equal(await locate("#changes-only").isChecked(), false);
+  await fieldQuery.fill("没有这个字段");
+  assert.match(await locate(".no-fields").textContent(), /没有匹配的字段名/);
+  await click(".no-fields button");
+  assert.equal(await fieldQuery.inputValue(), "");
+  assert.equal(await firstVisibleField(), "449");
+  await fieldQuery.fill("长列名后缀");
+  await click("th .expand");
+  assert.equal(await locate("th .raw").inputValue(), ledger.headers[450]);
+  await click("#field-clear");
+  assert.equal(await firstVisibleField(), "450");
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  await press("Control+Shift+f");
+  assert.ok(await locate("#sheet").isVisible());
+  assert.ok(await locate("#record-nav").isVisible());
+  await fieldQuery.fill("结算金额 450");
+  assert.ok((await fieldQuery.boundingBox()).width > 90);
+  await snapshot("field-320");
+  await page.setViewportSize({ width: 320, height: 430 });
+  assert.ok((await locate(".columns").boundingBox()).height > 210);
+  assert.ok(await locate("#fields tr").evaluate(tr => tr.getBoundingClientRect().right <= innerWidth));
+  await click("#previous");
+  assert.equal(await firstVisibleField(), "449");
+  await press("Escape");
+  assert.ok(await locate("#sheet").isVisible());
+  assert.equal(await firstVisibleField(), "449");
+  await press("Escape");
+  await locate("#sheet").waitFor({ state: "hidden" });
+  assert.equal(await query.inputValue(), "杭州");
   await open(sample(0), "same");
   assert.ok(await locate("#empty").isVisible());
   assert.equal(await locate("#reset").isVisible(), false);

@@ -86,16 +86,11 @@ function summaryText(row: Difference, report: Report, nonKey: number): HTMLEleme
   return summary;
 }
 
-function renderValue(row: SourceRow | null, index: number) {
-  const td = el("td");
-  const raw = row?.values[index];
-  if (!raw) {
-    td.append(el("span", "absent", cell(row, index)));
-    return td;
-  }
-  const value = el("bdi", "value", clip(raw, 256));
-  td.append(value);
-  if (raw.length > 256) {
+function appendText(container: HTMLElement, raw: string, label: string) {
+  const preview = container.tagName === "TH" ? 48 : 160;
+  const value = el("bdi", "value", clip(raw, preview));
+  container.append(value);
+  if (raw.length > preview) {
     const expand = el("button", "expand", "展开全文");
     expand.setAttribute("aria-expanded", "false");
     expand.onclick = () => {
@@ -104,19 +99,26 @@ function renderValue(row: SourceRow | null, index: number) {
       if (open) {
         const area = el("textarea", "raw");
         area.readOnly = true;
-        area.setAttribute("aria-label", "字段原文");
+        area.setAttribute("aria-label", label);
         area.value = raw;
         value.replaceWith(area);
       } else {
-        td.querySelector("textarea")?.replaceWith(value);
+        container.querySelector("textarea")?.replaceWith(value);
       }
       expand.setAttribute("aria-expanded", String(open));
       expand.textContent = open ? "收起" : "展开全文";
     };
-    td.append(expand);
+    container.append(expand);
   } else if (!raw.trim()) {
-    td.append(el("small", "whitespace", `空白字符 × ${raw.length}`));
+    container.append(el("small", "whitespace", `空白字符 × ${raw.length}`));
   }
+}
+
+function renderValue(row: SourceRow | null, index: number) {
+  const td = el("td");
+  const raw = row?.values[index];
+  if (raw) appendText(td, raw, "字段原文");
+  else td.append(el("span", "absent", cell(row, index)));
   return td;
 }
 
@@ -128,6 +130,10 @@ function start(report: Report) {
   const query = get<HTMLInputElement>("#query");
   const records = get("#records");
   const fields = get("#fields");
+  const columns = get(".columns");
+  const fieldHeader = get(".columns thead th");
+  const fieldQuery = get<HTMLInputElement>("#field-query");
+  const fieldFind = get("#field-find");
   const pages = get<HTMLSelectElement>("#pages");
   const changesOnly = get<HTMLInputElement>("#changes-only");
   const inspector = get("#inspector");
@@ -140,8 +146,11 @@ function start(report: Report) {
   let selected = 0;
   let anchor: Difference | undefined;
   let appliedQuery = "";
+  let fieldName = "";
   let composing = false;
   let columnStart = 0;
+  let columnAnchor: number | undefined;
+  let fieldCount = 0;
 
   text("#before", num(report.summary.left_rows));
   text("#after", num(report.summary.right_rows));
@@ -169,18 +178,42 @@ function start(report: Report) {
     nav.append(tab);
   }
 
-  function renderFields() {
-    const row = matches[selected]!;
-    const range = fieldPage(report, row, changesOnly.checked, columnStart);
-    const changed = new Set<number>();
-    if (changesOnly.checked && row.kind === "Changed") {
-      for (const i of range.indexes) changed.add(i);
-    } else {
-      for (const i of row.changed) if (i >= range.start && i < range.end) changed.add(i);
+  function visibleColumn() {
+    const top = fieldHeader.getBoundingClientRect().bottom;
+    if (columns.clientHeight) {
+      for (const tr of fields.querySelectorAll("tr[data-column]")) {
+        if (tr.getBoundingClientRect().bottom > top + 1) return Number(tr.getAttribute("data-column"));
+      }
     }
+    return columnAnchor;
+  }
+
+  function alignColumn() {
+    if (columnAnchor === undefined || !columns.clientHeight) return;
+    const tr = fields.querySelector(`tr[data-column="${columnAnchor}"]`);
+    if (tr) columns.scrollTop += tr.getBoundingClientRect().top - fieldHeader.getBoundingClientRect().bottom;
+  }
+
+  function showSheet() {
+    if (!sheet.open) {
+      sheet.showModal();
+      alignColumn();
+    }
+  }
+
+  function renderFields(page?: number) {
+    const row = matches[selected]!;
+    const range = fieldPage(report, row, changesOnly.checked, page ?? 0, fieldName,
+      page === undefined ? visibleColumn() : undefined);
+    columnStart = range.start;
+    fieldCount = range.count;
+    columnAnchor = range.current ?? columnAnchor;
+    const visible = new Set(range.indexes);
+    const changed = new Set(row.changed.filter(i => visible.has(i)));
     const fragment = document.createDocumentFragment();
     for (const i of range.indexes) {
       const tr = el("tr", changed.has(i) ? "modified" : "");
+      tr.dataset.column = String(i);
       const label = columnLabel(report, i);
       const name = el("th");
       name.scope = "row";
@@ -191,28 +224,45 @@ function start(report: Report) {
         name.append(key);
       }
       if (changed.has(i)) name.append(el("span", "sr-only", "已修改 "));
-      name.append(el("bdi", "", clip(label, 256)));
-      if (label.length > 256) name.title = label;
+      appendText(name, label, "字段名原文");
       tr.append(name, renderValue(row.left, i), renderValue(row.right, i));
       fragment.append(tr);
     }
+    if (!range.count) {
+      const hidden = changesOnly.checked && row.kind === "Changed"
+        && fieldPage(report, row, false, 0, fieldName).count > 0;
+      const message = el("td", "no-fields");
+      message.colSpan = 3;
+      const clear = el("button", "subtle", hidden ? "显示未变化的列" : "清空字段筛选");
+      clear.onclick = () => {
+        if (hidden) changesOnly.checked = false;
+        else fieldName = fieldQuery.value = "";
+        renderFields();
+        fieldQuery.focus();
+      };
+      message.append(hidden ? "匹配的字段没有变化" : "没有匹配的字段名", clear);
+      const tr = el("tr");
+      tr.append(message);
+      fragment.append(tr);
+    }
     fields.replaceChildren(fragment);
-    get(".columns").scrollTop = 0;
     get("#field-pages").hidden = range.pages <= 1;
     text("#field-range", `字段 ${num(range.start + 1)}–${num(range.end)} / ${num(range.count)}`);
     button("field-prev").disabled = range.start === 0;
     button("field-next").disabled = range.end === range.count;
     describeFields(row);
+    alignColumn();
   }
 
   function describeFields(row: Difference) {
     const filtered = row.kind === "Changed" && changesOnly.checked;
-    const partial = filtered || !get("#field-pages").hidden;
+    const partial = filtered || !!fieldName.trim() || !get("#field-pages").hidden;
     const explanation = {
       Added: "仅在新表中出现", Removed: "仅在原表中出现",
       Changed: `${num(row.changed.length)} 个字段有变化`, Conflict: "此记录未自动配对",
     };
-    text("#field-count", partial && appliedQuery.trim() ? "搜索范围包含未显示的列" : explanation[row.kind]);
+    const label = fieldName.trim() ? `匹配 ${num(fieldCount)} 列` : explanation[row.kind];
+    text("#field-count", partial && appliedQuery.trim() ? `${num(fieldCount)} 列 · 全文搜索含隐藏列` : label);
   }
 
   function renderDetail() {
@@ -225,6 +275,8 @@ function start(report: Report) {
     button("find-prev").disabled = button("find-next").disabled = matches.length < 2;
     get("#placeholder").hidden = !!row;
     get("#detail").hidden = !row;
+    button("field-open").disabled = !row;
+    fieldQuery.disabled = button("field-clear").disabled = !row;
     if (!row) return;
     // Keep the field page, scroll position and expanded values when filtering
     // to the same record, even across an empty intermediate search.
@@ -241,7 +293,6 @@ function start(report: Report) {
     text("#from", row.left ? `#${num(row.left.record)}` : "—");
     text("#to", row.right ? `#${num(row.right.record)}` : "—");
     get("#changes-filter").hidden = row.kind !== "Changed";
-    columnStart = 0;
     renderFields();
   }
 
@@ -277,7 +328,7 @@ function start(report: Report) {
       line.onclick = () => {
         selected = i;
         updateSelection(false);
-        if (mobile.matches) sheet.showModal();
+        if (mobile.matches) showSheet();
       };
       fragment.append(line);
     }
@@ -309,6 +360,7 @@ function start(report: Report) {
     get("#find").hidden = !appliedQuery;
     get(".search kbd").hidden = !!appliedQuery;
     get(".toolbar").classList.toggle("searching", !!appliedQuery);
+    inspector.classList.toggle("has-query", !!appliedQuery);
     text("#matched", num(matches.length) + " 条");
     renderPage(focus);
   }
@@ -333,10 +385,33 @@ function start(report: Report) {
   button("prev-page").onclick = () => move(page(-1));
   button("next-page").onclick = () => move(page(1));
   pages.onchange = () => move((Number(pages.value) - 1) * PAGE_SIZE);
-  changesOnly.onchange = () => { columnStart = 0; renderFields(); };
-  button("field-prev").onclick = () => { columnStart -= FIELD_PAGE_SIZE; renderFields(); };
-  button("field-next").onclick = () => { columnStart += FIELD_PAGE_SIZE; renderFields(); };
-  button("back").onclick = () => sheet.close();
+  changesOnly.onchange = () => renderFields();
+  button("field-prev").onclick = () => renderFields(columnStart - FIELD_PAGE_SIZE);
+  button("field-next").onclick = () => renderFields(columnStart + FIELD_PAGE_SIZE);
+  function fieldSearch(open: boolean) {
+    if (open && mobile.matches) showSheet();
+    inspector.classList.toggle("filtering", open);
+    fieldFind.hidden = !open;
+    button("field-open").hidden = open;
+    if (open) {
+      fieldQuery.focus();
+      fieldQuery.select();
+    } else {
+      fieldName = fieldQuery.value = "";
+      renderFields();
+      if (fieldFind.contains(document.activeElement) || document.activeElement === document.body) {
+        button("field-open").focus();
+      }
+    }
+  }
+  button("field-open").onclick = () => fieldSearch(true);
+  button("field-clear").onclick = () => fieldSearch(false);
+  function closeSheet() {
+    columnAnchor = visibleColumn();
+    sheet.close();
+  }
+  button("back").onclick = closeSheet;
+  sheet.oncancel = () => { columnAnchor = visibleColumn(); };
   sheet.onclose = () => {
     records.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus({ preventScroll: true });
   };
@@ -349,23 +424,49 @@ function start(report: Report) {
     refresh();
   };
   button("clear").onclick = () => { query.value = ""; query.focus(); refresh(); };
-  query.addEventListener("compositionstart", () => { composing = true; });
-  query.addEventListener("compositionend", () => {
-    composing = false;
-    if (query.value !== appliedQuery) refresh();
-  });
-  query.addEventListener("input", e => {
-    if (!composing && !(e instanceof InputEvent && e.isComposing) && query.value !== appliedQuery) refresh();
+  function onEdit(input: HTMLInputElement, apply: () => void) {
+    input.addEventListener("compositionstart", () => { composing = true; });
+    input.addEventListener("compositionend", () => { composing = false; apply(); });
+    input.addEventListener("input", e => {
+      if (!composing && !(e instanceof InputEvent && e.isComposing)) apply();
+    });
+  }
+  onEdit(query, () => { if (query.value !== appliedQuery) refresh(); });
+  onEdit(fieldQuery, () => {
+    if (fieldName !== fieldQuery.value) {
+      fieldName = fieldQuery.value;
+      renderFields();
+    }
   });
 
   document.addEventListener("keydown", e => {
     if (composing || e.isComposing || e.keyCode === 229 || e.altKey || guide.open) return;
     if (e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
     if (e.metaKey || e.ctrlKey) {
-      if (!sheet.open && !e.shiftKey && e.key.toLowerCase() === "f") {
+      if (e.shiftKey && e.key.toLowerCase() === "f" && matches.length) {
+        e.preventDefault();
+        fieldSearch(true);
+      } else if (!sheet.open && !e.shiftKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
         query.focus();
         query.select();
+      }
+      return;
+    }
+    if (e.key === "Escape" && !fieldFind.hidden && e.target !== query && matches.length &&
+        (!mobile.matches || sheet.open)) {
+      e.preventDefault();
+      fieldSearch(false);
+      return;
+    }
+    if (e.target === fieldQuery) {
+      if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
+        move(selected + (e.key === "ArrowUp" ? -1 : 1));
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        if (sheet.open) closeSheet();
+        else move(selected, true);
       }
       return;
     }
