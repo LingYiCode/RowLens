@@ -11,10 +11,11 @@ use super::icons as i;
 
 pub(super) const INK: u32 = 0x172f2b;
 pub(super) const TEXT: u32 = 0x374d48;
-pub(super) const MUTED: u32 = 0x61736e;
+pub(super) const MUTED: u32 = 0x596f67;
 pub(super) const PAPER: u32 = 0xffffff;
 pub(super) const CANVAS: u32 = 0xf5f7f6;
 pub(super) const LINE: u32 = 0xdce4e0;
+pub(super) const CONTROL: u32 = 0x758a82;
 pub(super) const FAINT: u32 = 0xebefed;
 pub(super) const GREEN: u32 = 0x106c5b;
 pub(super) const MINT: u32 = 0xe4f4ed;
@@ -99,10 +100,10 @@ pub(super) fn check(marked: bool) -> Div {
     row()
         .flex_none()
         .size(px(17.))
-        .rounded(px(4.))
+        .rounded(px(5.))
         .border_1()
         .justify_center()
-        .border_color(rgb(if marked { GREEN } else { 0xbac9c2 }))
+        .border_color(rgb(if marked { GREEN } else { CONTROL }))
         .bg(rgb(if marked { GREEN } else { PAPER }))
         .when(marked, |el| {
             el.child(icon(i::CHECK, 14.).text_color(rgb(PAPER)))
@@ -128,16 +129,16 @@ pub(super) fn button(id: impl Into<ElementId>) -> Stateful<Div> {
         .h(px(34.))
         .px(px(12.))
         .gap(px(7.))
-        .rounded(px(8.))
+        .rounded(px(10.))
         .text_size(px(13.))
         .line_height(px(20.))
         .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .text_color(rgb(TEXT))
         .border_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(0xbacbc5))
         .bg(rgb(PAPER))
-        .hover(|s| s.bg(rgb(CANVAS)).border_color(rgb(0xb6cac2)))
+        .hover(|s| s.bg(rgb(CANVAS)).border_color(rgb(CONTROL)))
         .active(|s| s.bg(rgb(0xe1ebe7)))
 }
 
@@ -149,7 +150,7 @@ pub(super) fn primary(id: impl Into<ElementId>, enabled: bool) -> Stateful<Div> 
         .h(px(38.))
         .px(px(17.))
         .gap(px(8.))
-        .rounded(px(8.))
+        .rounded(px(11.))
         .text_size(px(14.))
         .font_weight(FontWeight::SEMIBOLD)
         .whitespace_nowrap()
@@ -166,7 +167,7 @@ pub(super) fn primary(id: impl Into<ElementId>, enabled: bool) -> Stateful<Div> 
     } else {
         base.bg(rgb(0xdfe7e3))
             .border_color(rgb(0xdfe7e3))
-            .text_color(rgb(0x6c7e76))
+            .text_color(rgb(0x526a62))
     }
 }
 
@@ -177,7 +178,7 @@ pub(super) fn ghost(id: impl Into<ElementId>) -> Stateful<Div> {
         .h(px(32.))
         .px(px(9.))
         .gap(px(6.))
-        .rounded(px(7.))
+        .rounded(px(9.))
         .text_size(px(13.))
         .line_height(px(19.))
         .whitespace_nowrap()

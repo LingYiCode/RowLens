@@ -6,8 +6,8 @@ import {
 
 const paths = {
   search: "M17 17l5 5M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z",
-  all: "M4 4h16v16H4zM4 9h16M4 14.5h16M10 9v11",
-  lock: "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 15v2",
+  all: "M6 3h12q3 0 3 3v12q0 3-3 3H6q-3 0-3-3V6q0-3 3-3ZM3 9h18M3 15h18",
+  lock: "M7 10h10q2 0 2 2v7q0 2-2 2H7q-2 0-2-2v-7q0-2 2-2ZM8 10V7a4 4 0 0 1 8 0v3M12 15v2",
   help: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM9.5 9a2.6 2.6 0 1 1 4 2.4c-1 .7-1.5.9-1.5 2.3M12 17h.01",
   close: "m6 6 12 12M18 6 6 18",
   left: "m14 5-7 7 7 7",
@@ -16,10 +16,10 @@ const paths = {
   down: "m5 9 7 7 7-7",
   arrow: "M4 12h16m-6-6 6 6-6 6",
   key: "M12 8a5 5 0 1 1-1-3 5 5 0 0 1 1 3Zm-1 3 10 10m-4-4 3-3",
-  Changed: "M3 8h17l-4-4m5 12H4l4 4",
+  Changed: "M13 20h8M4.5 14.5 15.2 3.8a3 3 0 0 1 4.2 4.2L8.7 18.7 3 20.2zM13.8 5.2 18 9.4",
   Added: "M4 12h16M12 4v16",
   Removed: "M4 12h16",
-  Conflict: "M12 2 2 20h20ZM12 9v4m0 3.5h.01",
+  Conflict: "M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 0 1 19 0ZM12 7.5v5M12 16.5h.01",
 };
 
 function el<K extends keyof HTMLElementTagNameMap>(name: K, cls = "", text?: string) {

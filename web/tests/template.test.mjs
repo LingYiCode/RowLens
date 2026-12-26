@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { crc32, inflateSync } from "node:zlib";
 import assert from "node:assert/strict";
 
 const report = readFileSync(new URL("../../assets/report/index.html", import.meta.url), "utf8");
@@ -19,4 +20,57 @@ test("restricts script and style execution to the exact embedded code", () => {
     const digest = createHash("sha256").update(code).digest("base64");
     assert.ok(report.includes(element + "-src 'sha256-" + digest + "'"));
   }
+});
+
+const asset = ext => readFileSync(new URL("../../assets/desktop/rowlens." + ext, import.meta.url));
+
+test("the offline report embeds the desktop mark", () => {
+  assert.ok(report.includes(asset("svg").toString().trim()));
+});
+
+function checkPng(bytes, size) {
+  assert.equal(bytes.toString("hex", 0, 8), "89504e470d0a1a0a");
+  assert.equal(bytes.readUInt32BE(16), size);
+  assert.equal(bytes.readUInt32BE(20), size);
+  const chunks = [];
+  for (let i = 8; i < bytes.length; ) {
+    const end = i + 8 + bytes.readUInt32BE(i);
+    assert.equal(crc32(bytes.subarray(i + 4, end)), bytes.readUInt32BE(end));
+    if (bytes.toString("ascii", i + 4, i + 8) === "IDAT") chunks.push(bytes.subarray(i + 8, end));
+    i = end + 4;
+  }
+  assert.equal(inflateSync(Buffer.concat(chunks)).length, size * (1 + size * 4));
+}
+
+test("Windows includes pixel-sized frames for scaled title bars and taskbars", () => {
+  const ico = asset("ico");
+  assert.equal(ico.readUInt16LE(2), 1);
+  const sizes = [];
+  for (let i = 0; i < ico.readUInt16LE(4); i++) {
+    const entry = 6 + 16 * i;
+    const size = ico[entry] || 256;
+    const offset = ico.readUInt32LE(entry + 12);
+    const frame = ico.subarray(offset, offset + ico.readUInt32LE(entry + 8));
+    checkPng(frame, size);
+    if (size === 256) assert.ok(frame.equals(asset("png")));
+    sizes.push(size);
+  }
+  assert.deepEqual(sizes, [16, 20, 24, 28, 32, 40, 48, 64, 96, 128, 256]);
+});
+
+test("macOS includes all seven image sizes and shares the Linux 256px frame", () => {
+  const icns = asset("icns");
+  assert.equal(icns.toString("ascii", 0, 4), "icns");
+  assert.equal(icns.readUInt32BE(4), icns.length);
+  const sizes = { icp4: 16, icp5: 32, icp6: 64, ic07: 128, ic08: 256, ic09: 512, ic10: 1024 };
+  for (let i = 8; i < icns.length; ) {
+    const tag = icns.toString("ascii", i, i + 4);
+    const end = i + icns.readUInt32BE(i + 4);
+    const frame = icns.subarray(i + 8, end);
+    checkPng(frame, sizes[tag]);
+    if (tag === "ic08") assert.ok(frame.equals(asset("png")));
+    delete sizes[tag];
+    i = end;
+  }
+  assert.deepEqual(sizes, {});
 });
