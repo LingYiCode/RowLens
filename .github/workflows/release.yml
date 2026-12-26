@@ -57,5 +57,13 @@ jobs:
             test "$digest" = "$(cat "$file.sha256")"
             echo "$digest" >> SHA256SUMS
           done
+          notes=(--generate-notes)
+          if [[ "$tag" == v0.1.0 ]]; then
+            body="$RUNNER_TEMP/rowlens-release.md"
+            gh api -H 'Accept: application/vnd.github.raw+json' \
+              "repos/$GITHUB_REPOSITORY/contents/.github/releases/$tag.md?ref=$GITHUB_SHA" > "$body"
+            test -s "$body"
+            notes=(--notes-file "$body")
+          fi
           gh release create "$tag" "${files[@]}" SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "RowLens $tag"
+            --repo "$GITHUB_REPOSITORY" --verify-tag "${notes[@]}" --title "行鉴 RowLens $tag"

@@ -90,6 +90,27 @@ def verify_cli(binary, folder):
     print("CLI, UTF-8 CSV and offline HTML verified.", flush=True)
 
 
+def verify_binaries(binaries, snapshot_dir=None, cli_only=False):
+    suffix = ".exe" if os.name == "nt" else ""
+    with tempfile.TemporaryDirectory(prefix="rowlens-") as tmp:
+        folder = Path(tmp) / "跨平台 验收"
+        folder.mkdir()
+        verify_cli(binaries / f"rowlens{suffix}", folder)
+        if snapshot_dir:
+            snapshot_dir.mkdir(parents=True, exist_ok=True)
+            for ext in ("csv", "html"):
+                shutil.copyfile(folder / f"示例.{ext}", snapshot_dir / f"demo.{ext}")
+        if not cli_only:
+            desktop = binaries / f"rowlens-desktop{suffix}"
+            bundle = binaries / "RowLens.app"
+            if bundle.exists():
+                subprocess.run(["codesign", "--verify", "--strict", bundle], check=True)
+                desktop = bundle / "Contents/MacOS/rowlens-desktop"
+            subprocess.run([desktop, "--smoke-test"],
+                           cwd=folder, check=True, timeout=90)
+            print("Native window smoke test passed.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=("debug", "release"), default="debug")
@@ -98,19 +119,7 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     binaries = Path(os.environ.get("CARGO_TARGET_DIR") or root / "target").resolve() / args.profile
-    suffix = ".exe" if os.name == "nt" else ""
-    with tempfile.TemporaryDirectory(prefix="rowlens-") as tmp:
-        folder = Path(tmp) / "跨平台 验收"
-        folder.mkdir()
-        verify_cli(binaries / f"rowlens{suffix}", folder)
-        if args.snapshot_dir:
-            args.snapshot_dir.mkdir(parents=True, exist_ok=True)
-            for ext in ("csv", "html"):
-                shutil.copyfile(folder / f"示例.{ext}", args.snapshot_dir / f"demo.{ext}")
-        if not args.cli_only:
-            subprocess.run([binaries / f"rowlens-desktop{suffix}", "--smoke-test"],
-                           cwd=folder, check=True, timeout=90)
-            print("Native window smoke test passed.")
+    verify_binaries(binaries, args.snapshot_dir, args.cli_only)
 
 
 if __name__ == "__main__":

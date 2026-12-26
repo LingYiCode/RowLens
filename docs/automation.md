@@ -25,11 +25,13 @@ gh run list --workflow release.yml --limit 5
 | Ubuntu 24.04 | x64 | tar.gz 中有 `rowlens` 和 `rowlens-desktop` |
 | macOS 26 | Apple Silicon | tar.gz 中有 `rowlens` 和 `RowLens.app` |
 
-Windows 构建没有商业代码签名。macOS 应用仅使用本机临时签名，未做开发者签名或公证。自动化逐字段核对 CSV 和 HTML，启动 GPUI 窗口，运行示例对账、分类筛选及记录切换。全平台构建另有独立作业检查三端示例 CSV 和 HTML 是否逐字节一致。示例制品仅包含内置虚构订单，保留 7 天。发布前还应人工检查不同缩放比例、系统文件选择器和导出位置。
+Windows 构建没有代码签名。macOS 应用仅使用本机临时签名，未做开发者签名或公证。工作流解压刚构建的归档，逐字段核对 CSV 和 HTML，启动 GPUI 窗口，运行示例对账、分类筛选及记录切换。全平台构建另有独立作业检查三端示例 CSV 和 HTML 是否逐字节一致。示例制品仅包含内置虚构订单，保留 7 天。发布前还应人工检查不同缩放比例、系统文件选择器和导出位置。
+
+构建时先用 [cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html) 准备目标平台的依赖缓存。打包脚本随后离线读取 Cargo 依赖树，生成 `THIRD-PARTY-NOTICES.txt`。该文件按平台列出 Rust 依赖、版本、许可标识和来源。相同许可正文只保存一份，缺少本地许可正文时会提示查阅源码。
 
 ## 发布与校验
 
-维护者确认版本和变更后，推送与根 `Cargo.toml` 中版本相同的 `v主版本.次版本.补丁` 标签。三个平台都通过后，独立发布任务检查每个归档的 SHA-256，再使用 [gh release create --verify-tag](https://cli.github.com/manual/gh_release_create) 创建 Release。不会写入版本标签、提交或覆盖已有发布。
+维护者确认版本和变更后，推送与根 `Cargo.toml` 中版本相同的 `v主版本.次版本.补丁` 标签。三个平台都通过后，独立发布任务检查每个归档的 SHA-256，再使用 [gh release create --verify-tag](https://cli.github.com/manual/gh_release_create) 创建 Release。不会写入版本标签、提交或覆盖已有发布。`v0.1.0` 使用标签对应提交中的[中文发布说明](../.github/releases/v0.1.0.md)，后续版本默认使用 GitHub 自动生成的说明。
 
 在下载目录核对所需平台的哈希值，Windows 可使用 `Get-FileHash -Algorithm SHA256 文件名`，Linux 用 `sha256sum 文件名`，macOS 用 `shasum -a 256 文件名`。对照 Release 中的 `SHA256SUMS`。单个平台打包失败时，在 Actions 重跑失败的作业即可。
 

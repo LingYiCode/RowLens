@@ -1,5 +1,6 @@
 """Package native binaries and the docs. Never include the build tree or user data."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -12,11 +13,16 @@ import tarfile
 import tempfile
 import zipfile
 
+from notices import write_notices
+from verify_native import verify_binaries
+
 
 def assemble(out, binaries, platform, version):
     ext = ".exe" if platform == "windows-x64" else ""
     shutil.copy2(binaries / ("rowlens" + ext), out)
-    for doc in ("README.md", "LICENSE", "NOTICE", "assets/desktop/LICENSE-Lucide"):
+    shutil.copy2("docs/quickstart.md", out / "README.md")
+    write_notices(out / "THIRD-PARTY-NOTICES.txt")
+    for doc in ("LICENSE", "NOTICE", "assets/desktop/LICENSE-Lucide"):
         shutil.copy2(doc, out)
     if platform != "macos-arm64":
         shutil.copy2(binaries / ("rowlens-desktop" + ext), out)
@@ -44,6 +50,12 @@ def assemble(out, binaries, platform, version):
     subprocess.run(["codesign", "--verify", "--strict", app], check=True)
 
 
+def anonymize_owner(member):
+    member.uid = member.gid = 0
+    member.uname = member.gname = ""
+    return member
+
+
 def package(platform, version, binaries, dest):
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][\w.+-]+)?", version):
         raise ValueError("Unexpected package version")
@@ -64,22 +76,32 @@ def package(platform, version, binaries, dest):
         else:
             path = dest / (base + ".tar.gz")
             with tarfile.open(path, "w:gz", compresslevel=6) as archive:
-                archive.add(out, arcname=base)
+                archive.add(out, arcname=base, filter=anonymize_owner)
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     # Keep LF even on Windows so sha256sum yields an exact match on Linux.
     (dest / (path.name + ".sha256")).write_bytes(f"{digest.hexdigest()}  {path.name}\n".encode())
-    print(path)
+    print(path, flush=True)
+    return path, base
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--snapshot-dir", type=Path, help="Verify the unpacked application and save demo exports.")
+    args = parser.parse_args()
     targets = {("Windows", "X64"): "windows-x64", ("Linux", "X64"): "linux-x64",
                ("macOS", "ARM64"): "macos-arm64"}
     os_arch = os.environ["RUNNER_OS"], os.environ["RUNNER_ARCH"]
     data = json.loads(subprocess.check_output([
-        "cargo", "+stable", "metadata", "--locked", "--format-version=1", "--no-deps"
+        "cargo", "+stable", "metadata", "--locked", "--offline", "--format-version=1", "--no-deps"
     ]))
     version = next(p["version"] for p in data["packages"] if p["name"] == "rowlens")
-    package(targets[os_arch], version, Path(data["target_directory"]) / "release", Path("dist/packages"))
+    archive, base = package(targets[os_arch], version,
+                            Path(data["target_directory"]) / "release", Path("dist/packages"))
+    if args.snapshot_dir:
+        # Reopen only the archive built above. Exercise exactly what users receive.
+        with tempfile.TemporaryDirectory(prefix="rowlens-package-") as tmp:
+            shutil.unpack_archive(archive, tmp)
+            verify_binaries(Path(tmp) / base, args.snapshot_dir)

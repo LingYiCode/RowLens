@@ -91,6 +91,14 @@ jobs:
           cargo +stable test --locked --workspace "${flags[@]}"
           cargo +stable build --locked --bins "${flags[@]}"
 
+      - name: Cache platform metadata for offline license collection
+        if: inputs.package
+        shell: bash
+        run: |
+          host=$(rustc +stable -vV | sed -n 's/^host: //p' | tr -d '\r')
+          test -n "$host"
+          cargo +stable metadata --locked --format-version=1 --filter-platform "$host" > /dev/null
+
       - name: Check real exports and native window
         shell: bash
         env:
@@ -102,7 +110,11 @@ jobs:
             Windows) cmd=(python) ;;
             macOS) cmd=(python3) ;;
           esac
-          "${cmd[@]}" .github/scripts/verify_native.py --profile "$PROFILE" --snapshot-dir dist/fixture
+          if [[ "$PROFILE" == 'release' ]]; then
+            "${cmd[@]}" .github/scripts/package.py --snapshot-dir dist/fixture
+          else
+            "${cmd[@]}" .github/scripts/verify_native.py --profile debug --snapshot-dir dist/fixture
+          fi
 
       - name: Share synthetic outputs for comparison
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -114,16 +126,6 @@ jobs:
             dist/fixture/demo.html
           if-no-files-found: error
           retention-days: 7
-
-      - name: Archive verified binaries
-        if: inputs.package
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == 'Windows' ]]; then
-            python .github/scripts/package.py
-          else
-            python3 .github/scripts/package.py
-          fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.package
