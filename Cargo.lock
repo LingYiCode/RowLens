@@ -4235,7 +4235,7 @@ dependencies = [
 
 [[package]]
 name = "reconcile"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "crc32fast",
  "csv",
@@ -4377,7 +4377,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
