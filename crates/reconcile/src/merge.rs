@@ -6,8 +6,8 @@ use crate::report::{DUPLICATE, PEER_BAD, Writer};
 use crate::runs::{Sorter, Stream};
 use crate::status::Status;
 use crate::{
-    ColumnPair, ColumnRules, ColumnScope, Comparison, Error, Options, Phase, Progress, Result,
-    check_cancel, resolve_columns,
+    ColumnPair, ColumnRules, ColumnScope, Comparison, Error, InputSide, Options, Phase, Progress,
+    Result, check_cancel, resolve_columns,
 };
 
 fn workspace(options: &Options) -> Result<tempfile::TempDir> {
@@ -42,8 +42,8 @@ pub(crate) fn compare(
     if options.keys.is_empty() {
         return Err(Error::Invalid("请至少选择一列作为主键".into()));
     }
-    let mut left = Table::open(&options.left, "原表 ")?;
-    let mut right = Table::open(&options.right, "新表 ")?;
+    let mut left = Table::open(&options.left, Some(InputSide::Left))?;
+    let mut right = Table::open(&options.right, Some(InputSide::Right))?;
     let layout = resolve_columns(&left.headers, &right.headers, &options.keys, rules)?;
     let source_widths = [left.headers.len(), right.headers.len()];
     let storage = workspace(options)?;

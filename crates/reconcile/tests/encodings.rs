@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use reconcile::Encoding::{self, Big5, Gb18030, Utf8, Utf16Be, Utf16Le};
 use reconcile::{
-    ColumnPair, ColumnRules, Error, Input, Kind, Options, Phase, Summary, compare,
+    ColumnPair, ColumnRules, Error, Input, InputSide, Kind, Options, Phase, Summary, compare,
     compare_with_rules, preview,
 };
 use tempfile::TempDir;
@@ -209,10 +209,13 @@ fn deferred_errors_report_exact_physical_byte_side_and_logical_record() {
         let sample = preview(&invalid, 1).unwrap();
         assert_eq!(sample.rows[0].values, ["1", "a\r\nb"]);
         let mut opts = options(&dir, invalid, valid);
-        for side in ["原表", "新表"] {
-            let error = compare(&opts, &AtomicBool::new(false), |_| {})
-                .unwrap_err()
-                .to_string();
+        for (side, expected) in [("原表", InputSide::Left), ("新表", InputSide::Right)] {
+            let failure = compare(&opts, &AtomicBool::new(false), |_| {}).unwrap_err();
+            assert!(matches!(failure, Error::Decoding {
+                side: Some(actual), encoding: codec, record: 3, byte: pos, ..
+            } if actual == expected && codec == encoding && pos == byte as u64));
+            let error = failure.to_string();
+            assert!(!error.contains(dir.path().to_string_lossy().as_ref()));
             for hint in [
                 side,
                 encoding.label(),
@@ -222,6 +225,33 @@ fn deferred_errors_report_exact_physical_byte_side_and_logical_record() {
                 assert!(error.contains(hint), "{hint} missing from {error}");
             }
             clean(&opts);
+            std::mem::swap(&mut opts.left, &mut opts.right);
+        }
+    }
+}
+
+#[test]
+fn bom_and_header_errors_keep_the_selected_encoding_and_input_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let valid = write(&dir, "ok", Utf8, "id,v");
+    for raw in [b"\xff\xfeX\0".as_slice(), b"\0\0\xfe\xff", b"\xef\xbb"] {
+        // The filename looks like a side label but must not determine the side.
+        let file = write(&dir, "原表.csv", Utf8, raw);
+        let mut opts = options(&dir, file, valid.clone());
+        let check = |error: Error, expected| {
+            assert!(matches!(error, Error::Decoding {
+                side, encoding: Utf8, record: 1, byte: 1, ref message, ..
+            } if side == expected && !message.contains("原表.csv")));
+            let text = error.to_string();
+            assert!(text.contains("原表.csv"));
+            assert!(!text.contains(dir.path().to_string_lossy().as_ref()));
+        };
+        check(preview(&opts.left, 0).unwrap_err(), None);
+        for side in [InputSide::Left, InputSide::Right] {
+            check(
+                compare(&opts, &AtomicBool::new(false), |_| {}).unwrap_err(),
+                Some(side),
+            );
             std::mem::swap(&mut opts.left, &mut opts.right);
         }
     }

@@ -5,7 +5,15 @@ use std::io::{BufRead, Seek, SeekFrom};
 
 use encoding_rs::{Decoder, DecoderResult};
 
-use crate::{Error, Result};
+type Result<T> = std::result::Result<T, ReadError>;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ReadError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("原文件第 {byte} 字节，{message}")]
+    Decoding { byte: u64, message: String },
+}
 
 /// Input text encoding. GBK and GB18030 share the WHATWG decoder. Big5
 /// likewise uses the WHATWG mapping, including its extended characters.
@@ -53,9 +61,10 @@ impl Encoding {
     fn bom_len(self, bytes: &[u8]) -> Result<usize> {
         let (detected, len) = match bytes {
             [0xff, 0xfe, 0, 0, ..] | [0, 0, 0xfe, 0xff, ..] => {
-                return Err(Error::Invalid(
-                    "原文件第 1 字节起的标记可能是 UTF-32，也可能是以空字符开头的 UTF-16，请先转换为 UTF-8".into(),
-                ));
+                return Err(ReadError::Decoding {
+                    byte: 1,
+                    message: "可能是 UTF-32 或以空字符开头的 UTF-16，请先转换为 UTF-8".into(),
+                });
             }
             [0xef, 0xbb, 0xbf, ..] => (Self::Utf8, 3),
             [0xff, 0xfe, ..] => (Self::Utf16Le, 2),
@@ -63,10 +72,10 @@ impl Encoding {
             _ => return Ok(0),
         };
         if self != detected {
-            return Err(Error::Invalid(format!(
-                "原文件第 1 字节起为 {} BOM，请选择匹配的输入编码",
-                detected.label(),
-            )));
+            return Err(ReadError::Decoding {
+                byte: 1,
+                message: format!("检测到 {} BOM，请选择匹配的输入编码", detected.label()),
+            });
         }
         Ok(len)
     }
@@ -185,11 +194,11 @@ impl Decoded {
     }
 }
 
-pub(crate) fn invalid_byte(offset: u64) -> Error {
-    Error::Invalid(format!(
-        "原文件第 {} 字节处的字节序列无效，请检查输入编码",
-        offset + 1
-    ))
+pub(crate) fn invalid_byte(offset: u64) -> ReadError {
+    ReadError::Decoding {
+        byte: offset + 1,
+        message: "字节序列无效，请检查输入编码".into(),
+    }
 }
 
 #[cfg(test)]

@@ -8,9 +8,9 @@ use std::time::SystemTime;
 
 use memchr::{memchr, memchr_iter, memchr3};
 
-use crate::encoding::{Encoding, TextReader, invalid_byte};
+use crate::encoding::{Encoding, ReadError, TextReader, invalid_byte};
 use crate::transfer::Transfer;
-use crate::{Error, Input, Preview, Result, Row};
+use crate::{Error, Input, InputSide, Preview, Result, Row};
 
 /// Logical size in UTF-8, before unescaping fields and excluding the line ending.
 pub(crate) const MAX_BYTES: usize = 4 << 20;
@@ -21,8 +21,7 @@ const DELIMITERS: [u8; 4] = *b",\t;|";
 pub(crate) struct Table {
     reader: TextReader<BufReader<Transfer>>,
     path: std::path::PathBuf,
-    name: String,
-    encoding: Encoding,
+    source: Source,
     pub(crate) headers: Vec<String>,
     pub(crate) bytes: u64,
     pub(crate) record: u64,
@@ -32,11 +31,39 @@ pub(crate) struct Table {
     fields: Vec<Range<usize>>,
 }
 
+struct Source {
+    side: Option<InputSide>,
+    name: String,
+    encoding: Encoding,
+}
+
+impl Source {
+    fn error(&self, record: u64, error: ReadError) -> Error {
+        match error {
+            ReadError::Io(io) => Error::Io(io),
+            ReadError::Decoding { byte, message } => Error::Decoding {
+                side: self.side,
+                encoding: self.encoding,
+                name: self.name.clone(),
+                record,
+                byte,
+                message,
+            },
+        }
+    }
+}
+
 impl Table {
-    pub(crate) fn open(input: &Input, side: &str) -> Result<Self> {
+    pub(crate) fn open(input: &Input, side: Option<InputSide>) -> Result<Self> {
         let path = &input.path;
         let encoding = input.encoding;
-        let name = format!("{side}{}（{}）", path.display(), encoding.label());
+        let label = match side {
+            Some(InputSide::Left) => "原表 ",
+            Some(InputSide::Right) => "新表 ",
+            None => "",
+        };
+        let filename = path.file_name().unwrap_or_default().to_string_lossy();
+        let name = format!("{label}{filename}（{}）", encoding.label());
         if input.delimiter.is_some_and(|d| !DELIMITERS.contains(&d)) {
             return Err(Error::Invalid("分隔符须为逗号、制表符、分号或竖线".into()));
         }
@@ -53,14 +80,17 @@ impl Table {
         if !meta.is_file() {
             return Err(Error::Invalid(format!("{name} 不是普通文件")));
         }
-        let source = BufReader::with_capacity(256 * 1024, Transfer::new(file, "输入文件读取"));
-        let reader =
-            TextReader::new(source, encoding).map_err(|error| stream_error(&name, 1, error))?;
-        let mut t = Self {
-            reader,
-            path: path.clone(),
+        let source = Source {
+            side,
             name,
             encoding,
+        };
+        let file = BufReader::with_capacity(256 * 1024, Transfer::new(file, "输入文件读取"));
+        let reader = TextReader::new(file, encoding).map_err(|error| source.error(1, error))?;
+        let mut t = Self {
+            reader,
+            source,
+            path: path.clone(),
             headers: Vec::new(),
             bytes: meta.len(),
             record: 0,
@@ -70,7 +100,7 @@ impl Table {
             fields: Vec::new(),
         };
         if !t.next()? {
-            return Err(Error::Invalid(format!("{} 没有表头", t.name)));
+            return Err(Error::Invalid(format!("{} 没有表头", t.source.name)));
         }
         t.headers = t.row().values;
         crate::columns::header_index(&t.headers).map_err(|e| t.invalid(e))?;
@@ -89,7 +119,7 @@ impl Table {
         {
             return Err(Error::Invalid(format!(
                 "{} 在读取期间发生变化，请重新对账",
-                self.name
+                self.source.name
             )));
         }
         Ok(())
@@ -98,7 +128,7 @@ impl Table {
     fn invalid(&self, message: impl std::fmt::Display) -> Error {
         Error::Invalid(format!(
             "{} 第 {} 条记录，{message}",
-            self.name, self.record
+            self.source.name, self.record
         ))
     }
 
@@ -112,7 +142,7 @@ impl Table {
             let buf = self
                 .reader
                 .fill_buf()
-                .map_err(|error| stream_error(&self.name, self.record, error))?;
+                .map_err(|error| self.source.error(self.record, error))?;
             if buf.is_empty() {
                 break;
             }
@@ -149,10 +179,13 @@ impl Table {
                 start = self.offset();
             }
         }
-        if self.encoding == Encoding::Utf8
+        if self.source.encoding == Encoding::Utf8
             && let Err(error) = std::str::from_utf8(&self.data)
         {
-            return Err(self.invalid(invalid_byte(start + error.valid_up_to() as u64)));
+            return Err(self.source.error(
+                self.record,
+                invalid_byte(start + error.valid_up_to() as u64),
+            ));
         }
         if in_quotes {
             return Err(self.invalid("引号未闭合，无法确定记录边界"));
@@ -260,13 +293,6 @@ impl Table {
     }
 }
 
-fn stream_error(name: &str, record: u64, error: Error) -> Error {
-    match error {
-        Error::Invalid(message) => Error::Invalid(format!("{name} 第 {record} 条记录，{message}")),
-        other => other,
-    }
-}
-
 fn detect(record: &[u8]) -> u8 {
     let mut quoted = false;
     let mut scores = [0usize; DELIMITERS.len()];
@@ -282,7 +308,7 @@ fn detect(record: &[u8]) -> u8 {
 }
 
 pub(crate) fn preview(input: &Input, limit: usize) -> Result<Preview> {
-    let mut t = Table::open(input, "")?;
+    let mut t = Table::open(input, None)?;
     let mut rows = Vec::new();
     let mut budget = PAGE_BUDGET;
     while rows.len() < limit && t.next()? {

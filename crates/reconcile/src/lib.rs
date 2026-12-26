@@ -24,12 +24,30 @@ use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputSide {
+    Left,
+    Right,
+}
+
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("操作已取消")]
     Cancelled,
     #[error("{0}")]
     Invalid(String),
+    /// Invalid source encoding. The record and physical byte are one-based.
+    #[error("{name} 第 {record} 条记录，原文件第 {byte} 字节，{message}")]
+    Decoding {
+        /// Present for comparisons. A standalone preview has no side.
+        side: Option<InputSide>,
+        encoding: Encoding,
+        record: u64,
+        byte: u64,
+        name: String,
+        /// A short explanation without the file name or source text.
+        message: String,
+    },
     #[error("文件操作失败：{0}")]
     Io(#[from] std::io::Error),
     #[error("CSV 读写失败：{0}")]
