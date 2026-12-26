@@ -98,6 +98,47 @@ WSL2 可见内存 7.68 GiB，内核 6.18.58.1，通过 DrvFS 访问 NTFS 输入�
 
 复测时为两份源码设置不同的 `CARGO_TARGET_DIR`，各运行 `cargo build --locked --release --no-default-features --bin rowlens`。使用下方 Linux 步骤生成同一组输入，五键样本将生成器单位改为 160。在两版 CLI 前加 `taskset -c 4 /usr/bin/time -f '%U %S %M'`，按本机情况选择可用的逻辑 CPU，前两项之和为近似 CPU 秒。实验使用 `wait4` 读取子进程计时，另一逻辑 CPU 每约 4 毫秒检查临时目录，逐轮核对分类计数与退出清理。
 
+## 五种输入编码与百万行中文订单
+
+比较 [21da92e](https://github.com/LingYiCode/RowLens/commit/21da92ef8f464dbebc62a1e318d7bc96edbd1d89) 和 [b1bcc9a](https://github.com/LingYiCode/RowLens/commit/b1bcc9a8573274974429660f63ed42a69475281e) 两个开发提交。每组订单各生成一份 UTF-8 和一份混合编码输入，解码后的文字、键、列序和换行完全相同。原表、新表均有 9 列，新表列序反转。未指定列对应、排除项或分隔符。
+
+| 样本 | 提交 | 原表 / 新表 | 输入合计 MB | 实际秒数 | 峰值 RSS MiB | 临时峰值 MB |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 有序 | 21da92e | UTF-8 / UTF-8 | 198.85 | 0.944 | 46.05 | 63.04 |
+| 有序 | b1bcc9a | UTF-8 / UTF-8 | 198.85 | 0.979 | 46.13 | 63.04 |
+| 有序 | b1bcc9a | UTF-16LE / UTF-16BE | 251.98 | 0.984 | 46.29 | 63.04 |
+| 乱序 | 21da92e | UTF-8 / UTF-8 | 198.94 | 1.561 | 46.06 | 62.55 |
+| 乱序 | b1bcc9a | UTF-8 / UTF-8 | 198.94 | 1.585 | 46.21 | 62.55 |
+| 乱序 | b1bcc9a | GB18030 / Big5 | 162.49 | 1.621 | 46.37 | 62.55 |
+
+有序组按「訂單號、明細」对账，共 200 万条，修改 1,000 条。乱序组把「明細」放在键首，双方独立乱序，共 200.1 万条，新增、删除各 1,000 条，修改 15,000 条，重复键、空键、错列共涉及 7,000 条待确认记录。两组的 JSON 汇总、全量差异 CSV 和离线 HTML 分别与基线逐字节一致，运行结束后临时目录均为空。
+
+同机 Core i5-11400H、WSL2 ext4、Rust 1.101.0，Linux x86-64 release CLI，排序预算 48 MiB。每个组合预热一次，每组的三种配置按六种先后顺序各测一轮。耗时、峰值 RSS 和临时峰值取中位数。计时从启动到退出，含写出三种结果。用 `wait4` 读取进程峰值 RSS，每约 20 毫秒统计临时文件逻辑长度，可能漏掉瞬时峰值。未清系统文件缓存。
+
+第一轮遇到后台编译，乱序基线波动在 1.60–3.18 秒之间。表内采用全组复测，CLI 绑定逻辑 CPU 4，各次启停检查均未发现编译进程。按轮配对计算，新版默认 UTF-8 耗时变化的中位数为有序 **+2.8%**、乱序 **+2.2%**。不同编码的文件长度和文字分布会影响用时，以上结果仅对这些合成样本成立。
+
+<details>
+<summary>复现编码样本</summary>
+
+使用独立构建目录和同一报告模板。生成器默认每侧 1,000 条基础记录，目标目录必须为空或不存在。下面的完整数据约占 812 MB，另需临时目录和导出空间。
+
+```sh
+cargo build --locked --release --no-default-features --bin rowlens
+mkdir -p bench/scratch
+python3 crates/reconcile/tools/generate_encodings.py bench/ordered --thousands 1000
+python3 crates/reconcile/tools/generate_encodings.py bench/shuffle --thousands 1000 --shuffle
+./target/release/rowlens compare bench/ordered/left.utf-16le.csv bench/ordered/right.utf-16be.csv \
+  -k 訂單號 -k 明細 --left-encoding utf-16le --right-encoding utf-16be --temp-dir bench/scratch \
+  --json --csv bench/ordered.csv --html bench/ordered.html
+./target/release/rowlens compare bench/shuffle/left.gb18030.csv bench/shuffle/right.big5.csv \
+  -k 明細 -k 訂單號 --left-encoding gb18030 --right-encoding big5 --temp-dir bench/scratch \
+  --json --csv bench/shuffle.csv --html bench/shuffle.html
+```
+
+在两个提交上对照默认路径时，改用各目录中的 `left.csv` 和 `right.csv`，去掉 `--left-encoding` 和 `--right-encoding`，为每轮导出指定新文件名。核对 `expected.json` 和输出文件摘要。
+
+</details>
+
 ## 复现步骤
 
 在仓库根目录使用锁定依赖。先用 1 个单位验证，应得到 6,000 条新增、350 条修改、34,650 条相同。完整实验改用新目录和 1000 个单位。生成器拒绝覆盖已有文件。若复测旧版，建议为临时目录预留 **30 GB**，连同两份输入至少留 **50 GB**，另计编译和导出。其他业务数据可先用小样本估算。`--temp-dir` 请指向已有的专用目录。正常取消会清理临时文件，强制终止或断电可能留下残余。
