@@ -132,6 +132,17 @@ impl Desk {
     }
 
     pub(super) fn retry_error(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
+        if let Some(Error::RuleHeaders(changes)) = error.downcast_ref::<Error>() {
+            let detail = changes
+                .iter()
+                .map(|d| format!("{} · {}", d.side.label(), super::rule_flow::changes(d)))
+                .collect::<Vec<_>>()
+                .join("\n");
+            return self.error(
+                format!("预览后表头发生变化，请重新载入文件或规则。\n{detail}"),
+                cx,
+            );
+        }
         if let Some(
             decode @ Error::Decoding {
                 side: Some(side), ..

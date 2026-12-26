@@ -16,6 +16,8 @@ pub(super) enum Dialog {
     Preferences(gpui::FocusHandle),
     Shortcuts,
     Reading(ReadFormat),
+    Rule(Box<super::rule_flow::RuleDraft>),
+    SaveRule(std::sync::Arc<reconcile::RuleSet>),
     Field(Box<FieldDetail>),
     Export { html: bool, all: bool },
 }
@@ -102,12 +104,12 @@ impl Desk {
             "enter" if cmd && matches!(self.dialog, Some(Dialog::Export { .. })) => {
                 self.save(w, cx)
             }
-            "enter"
-                if self.modal_focus.is_focused(w)
-                    && matches!(self.dialog, Some(Dialog::Error(_))) =>
-            {
-                self.dismiss(w, cx)
-            }
+            "enter" if cmd || self.modal_focus.is_focused(w) => match &self.dialog {
+                Some(Dialog::Rule(_)) => self.confirm_rule(w, cx),
+                Some(Dialog::SaveRule(_)) => self.save_rule(w, cx),
+                Some(Dialog::Error(_)) => self.dismiss(w, cx),
+                _ => (),
+            },
             _ => (),
         }
     }
@@ -219,11 +221,19 @@ impl Desk {
                     ),
             ),
             Dialog::Reading(settings) => ("读取格式", self.read_panel(settings, window, cx)),
+            Dialog::Rule(draft) => ("载入对账规则", self.rule_panel(draft, cx)),
+            Dialog::SaveRule(rule) => ("保存对账规则", self.save_rule_panel(rule, cx)),
             Dialog::Field(detail) => ("字段详情", self.field_dialog(detail, cx)),
             Dialog::Export { html, all } => ("导出结果", self.export_options(*html, *all, cx)),
         };
         let panel = col()
-            .w(px(480.))
+            .w(px(
+                if matches!(dialog, Dialog::Rule(_) | Dialog::SaveRule(_)) {
+                    536.
+                } else {
+                    480.
+                },
+            ))
             .max_h(px(if self.compact { 535. } else { 630. }))
             .rounded(px(15.))
             .shadow_lg()
@@ -299,7 +309,8 @@ impl Desk {
             ("原表、新表的编码和分隔符", "F7 / F8".to_owned()),
             ("粘贴文件或路径", format!("{cmd} + V")),
             ("打开订单示例", format!("{cmd} + Shift + O")),
-            ("打开或关闭对比范围", format!("{cmd} + Shift + M")),
+            ("载入 / 保存对账规则", format!("{cmd} + Shift + L / S")),
+            ("打开对比范围或规则明细", format!("{cmd} + Shift + M")),
             ("上下移动或勾选匹配列", "↑  ↓     Space".to_owned()),
             ("搜索列名，回车勾选", format!("{cmd} + F")),
             ("切换匹配顺序面板", "F6".to_owned()),
@@ -333,12 +344,12 @@ impl Desk {
         let read_only = [
             ("切换列表与列名搜索", "F6".to_owned()),
             ("搜索两侧列名", format!("{cmd} + F")),
-            ("切换已配对和已排除", format!("{cmd} + 2 / 3")),
+            ("切换匹配键、已配对、已排除", format!("{cmd} + 1 / 2 / 3")),
             ("移动或翻页", "↑  ↓   Page Up / Down".to_owned()),
             ("跳到首列或末列", "Home / End".to_owned()),
-            ("清空搜索或返回审阅", "Esc".to_owned()),
+            ("清空搜索或返回", "Esc".to_owned()),
         ];
-        let entries = if self.scope_editor.is_some() && self.review.is_some() {
+        let entries = if self.scope_editor.is_some() && self.scope_readonly() {
             read_only.as_slice()
         } else if self.scope_editor.is_some() {
             scope_shortcuts.as_slice()

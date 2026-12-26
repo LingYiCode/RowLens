@@ -13,6 +13,8 @@ mod menu;
 mod preferences;
 mod read_format;
 mod review;
+mod rule_flow;
+mod rule_panel;
 mod scope_view;
 mod scroll;
 mod setup;
@@ -151,6 +153,8 @@ struct Desk {
     preferences: Rc<Preferences>,
     focus: FocusHandle,
     modal_focus: FocusHandle,
+    rule_scope_focus: FocusHandle,
+    rule_parent: Option<Dialog>,
     query: lookup::Query,
     smoke: Option<(u8, Rc<Cell<bool>>)>,
     font: gpui::Font,
@@ -246,6 +250,8 @@ impl Desk {
             preferences,
             focus,
             modal_focus: cx.focus_handle(),
+            rule_scope_focus: cx.focus_handle(),
+            rule_parent: None,
             query: lookup::Query::new(cx.focus_handle()),
             smoke: None,
             font,
@@ -368,6 +374,18 @@ impl Desk {
                 self.modal_focus.focus(window, cx);
                 window.focus_next(cx);
             }
+        } else if cmd
+            && stroke.modifiers.shift
+            && key == "l"
+            && matches!(self.dialog, None | Some(Dialog::Reading(_)))
+        {
+            self.choose_rule(window, cx);
+        } else if cmd
+            && stroke.modifiers.shift
+            && key == "m"
+            && self.dialog.as_ref().and_then(Dialog::profile).is_some()
+        {
+            self.view_rule_scope(window, cx);
         } else if self.dialog.is_some() {
             self.dialog_key(key, cmd, window, cx);
         } else if self.blocking_job() {
@@ -378,6 +396,8 @@ impl Desk {
             self.open_preferences(window, cx);
         } else if self.scope_editor.is_some() {
             self.scope_key(key, cmd, stroke.modifiers.shift, window, cx);
+        } else if cmd && stroke.modifiers.shift && key == "s" && self.review.is_none() {
+            self.offer_save_rule(window, cx);
         } else if cmd && stroke.modifiers.shift && key == "m" {
             self.open_scope(window, cx);
         } else if self.review.is_some()
@@ -433,6 +453,10 @@ impl Desk {
             .child(ui.rule().mx(px(6.)))
             .child(ui.text(title, 14., MUTED))
             .child(div().flex_1())
+            .when(
+                controls && !reviewing && self.scope_editor.is_none() && self.job.is_none(),
+                |bar| bar.child(self.rule_actions(cx)),
+            )
             .when(controls && reviewing, |bar| {
                 bar.child(
                     ui.ghost("edit")
@@ -574,7 +598,9 @@ impl Render for Desk {
             self.order_active = self.order_focus.is_focused(window);
         }
         if self.dialog.is_some() {
-            if !self.modal_focus.contains_focused(window, cx) {
+            if !self.modal_focus.contains_focused(window, cx)
+                && !self.rule_scope_focus.is_focused(window)
+            {
                 self.modal_focus.focus(window, cx);
             }
         } else if window.focused(cx).is_none()

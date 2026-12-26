@@ -41,9 +41,9 @@ fn with_suffix(ui: Theme, name: &str, color: Tone, tail: usize) -> Div {
     row()
         .overflow_hidden()
         .font_weight(FontWeight::MEDIUM)
-        .child(ui.text(compact(head, 255), 14., color).truncate())
+        .child(ui.text(visible(head, 255), 14., color).truncate())
         .when(!end.is_empty(), |r| {
-            r.child(ui.text(compact(end, tail), 14., color).flex_none())
+            r.child(ui.text(visible(end, tail), 14., color).flex_none())
         })
 }
 
@@ -101,7 +101,7 @@ impl Source {
     }
 
     pub(super) fn description(&self) -> String {
-        let name = compact(&self.name(), 255);
+        let name = visible(&self.name(), 255);
         match &self.preview {
             Ok(p) => format!(
                 "{name}\n{}  ·  {} 列  ·  {}  ·  {}",
@@ -221,8 +221,24 @@ impl Desk {
     }
 
     pub(super) fn place_files(&mut self, side: usize, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        if self.job.is_some() || self.native_dialog {
+        if self.job.is_some()
+            || self.native_dialog
+            || self.dialog.is_some()
+            || self.scope_editor.is_some()
+            || self.review.is_some()
+        {
             return;
+        }
+        if let [path] = paths.as_slice()
+            && super::rule_flow::is_rule_drop(path)
+        {
+            return self.load_rule(path.clone(), cx);
+        }
+        if paths.iter().any(|p| super::rule_flow::is_json(p)) {
+            return self.error(
+                "请单独拖入一份 .rowlens.json 规则。其他 JSON 规则请用「载入规则」打开。",
+                cx,
+            );
         }
         if paths.is_empty() || paths.len() > 2 {
             return self.error("请一次放入一份或两份表格。", cx);
@@ -293,19 +309,8 @@ impl Desk {
         }
         let changed_scope = self.projection.is_some();
         self.reset_preview();
-        if let Some(dir) = self.sample.as_ref() {
-            let original = self
-                .sources
-                .iter()
-                .flatten()
-                .filter(|s| s.input.path.starts_with(dir.path()))
-                .count();
-            if original == 0 {
-                self.sample = None;
-            }
-            if original == 2 {
-                names = sample::KEYS.iter().map(|key| key.to_string()).collect();
-            }
+        if self.release_unused_sample() == 2 {
+            names = sample::KEYS.iter().map(|key| key.to_string()).collect();
         }
         self.restore_keys(&names);
         if self.show_failed_source(cx) {
@@ -321,6 +326,22 @@ impl Desk {
                 cx,
             );
         }
+    }
+
+    pub(super) fn release_unused_sample(&mut self) -> usize {
+        if let Some(dir) = self.sample.as_ref() {
+            let original = self
+                .sources
+                .iter()
+                .flatten()
+                .filter(|s| s.input.path.starts_with(dir.path()))
+                .count();
+            if original == 0 {
+                self.sample = None;
+            }
+            return original;
+        }
+        0
     }
 
     pub(super) fn has_input_error(&self) -> bool {

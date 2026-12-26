@@ -28,7 +28,14 @@ pub(super) struct ScopeEditor {
     prior_focus: FocusHandle,
 }
 
-fn tables(sources: &[Option<Source>; 2]) -> Option<Headers<'_>> {
+fn tables<'a>(
+    sources: &'a [Option<Source>; 2],
+    rule_parent: Option<&'a Dialog>,
+) -> Option<Headers<'a>> {
+    if let Some(rule) = rule_parent.and_then(Dialog::profile) {
+        // Rule details must never blend in the open files' names or samples.
+        return Some(super::rule_flow::SIDES.map(|s| rule.headers(s)));
+    }
     let [Some(a), Some(b)] = sources else {
         return None;
     };
@@ -72,8 +79,23 @@ impl ScopeEditor {
 }
 
 impl Desk {
+    pub(super) fn scope_readonly(&self) -> bool {
+        self.review.is_some() || self.rule_parent.is_some()
+    }
+
+    pub(super) fn view_rule_scope(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.as_ref().and_then(Dialog::profile).is_none() || self.native_dialog {
+            return;
+        }
+        self.rule_parent = self.dialog.take();
+        self.open_scope(w, cx);
+        if self.scope_editor.is_none() {
+            self.dialog = self.rule_parent.take();
+        }
+    }
+
     pub(super) fn tables(&self) -> Option<Headers<'_>> {
-        tables(&self.sources)
+        tables(&self.sources, self.rule_parent.as_ref())
     }
 
     pub(super) fn source_name(&self, side: usize, index: usize) -> &str {
@@ -97,7 +119,15 @@ impl Desk {
             return;
         }
         let Some(headers) = self.tables() else { return };
-        let draft = Draft::new(headers, self.projection.as_ref(), &self.key_names());
+        let draft = if let Some(rule) = self.rule_parent.as_ref().and_then(Dialog::profile) {
+            let Ok(projection) = Projection::resolve(headers, rule.keys(), rule.columns().clone())
+            else {
+                return;
+            };
+            Draft::new(headers, projection.as_ref(), rule.keys())
+        } else {
+            Draft::new(headers, self.projection.as_ref(), &self.key_names())
+        };
         let category = if draft.pending == [0, 0] {
             Category::Pairs
         } else {
@@ -125,7 +155,7 @@ impl Desk {
     pub(super) fn sync_scope(&mut self) {
         if let Some(editor) = &mut self.scope_editor
             && editor.term != self.column_query.value
-            && let Some(tables) = tables(&self.sources)
+            && let Some(tables) = tables(&self.sources, self.rule_parent.as_ref())
         {
             let current = editor.rows.get(editor.cursor).copied();
             editor.cursor = 0;
@@ -136,7 +166,12 @@ impl Desk {
     pub(super) fn close_scope(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.scope_editor.take() {
             self.column_query = editor.saved_query;
-            editor.prior_focus.focus(w, cx);
+            if let Some(dialog) = self.rule_parent.take() {
+                self.dialog = Some(dialog);
+                self.rule_scope_focus.focus(w, cx);
+            } else {
+                editor.prior_focus.focus(w, cx);
+            }
             self.begin_transition();
             cx.notify();
         }
@@ -146,7 +181,7 @@ impl Desk {
         let Some(editor) = &self.scope_editor else {
             return;
         };
-        if self.review.is_some() {
+        if self.scope_readonly() {
             return self.close_scope(w, cx);
         }
         if editor.origin().is_some() || !editor.draft.valid() || self.column_query.marked.is_some()
@@ -173,15 +208,20 @@ impl Desk {
     }
 
     pub(super) fn scope_tab(&mut self, category: Category, w: &mut Window, cx: &mut Context<Self>) {
+        if (self.scope_readonly() && category == Category::Pending)
+            || (!self.scope_readonly() && category == Category::Keys)
+        {
+            return;
+        }
         let Some(editor) = &mut self.scope_editor else {
             return;
         };
-        if editor.origin().is_some() || (self.review.is_some() && category == Category::Pending) {
+        if editor.origin().is_some() {
             return;
         }
         editor.category = category;
         editor.cursor = 0;
-        let Some(tables) = tables(&self.sources) else {
+        let Some(tables) = tables(&self.sources, self.rule_parent.as_ref()) else {
             return;
         };
         editor.update(tables, &self.column_query.value, None);
@@ -198,7 +238,7 @@ impl Desk {
         };
         self.column_query = picker.prior_query;
         editor.cursor = picker.prior_cursor;
-        if let Some(tables) = tables(&self.sources) {
+        if let Some(tables) = tables(&self.sources, self.rule_parent.as_ref()) {
             editor.update(tables, &self.column_query.value, Some(picker.origin));
         }
         self.focus.focus(w, cx);
@@ -206,7 +246,7 @@ impl Desk {
     }
 
     pub(super) fn scope_undo(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.review.is_some() {
+        if self.scope_readonly() {
             return;
         }
         let Some(editor) = &mut self.scope_editor else {
@@ -216,7 +256,7 @@ impl Desk {
             return;
         }
         if let Some(field) = editor.draft.undo()
-            && let Some(tables) = tables(&self.sources)
+            && let Some(tables) = tables(&self.sources, self.rule_parent.as_ref())
         {
             editor.select(field);
             self.column_query = Query::new(self.column_query.focus.clone());
@@ -239,10 +279,11 @@ impl Desk {
         let Some(&field) = editor.rows.get(index) else {
             return;
         };
-        let Some(tables) = tables(&self.sources) else {
+        let Some(tables) = tables(&self.sources, self.rule_parent.as_ref()) else {
             return;
         };
-        if self.review.is_some() || self.column_query.marked.is_some() {
+        if self.review.is_some() || self.rule_parent.is_some() || self.column_query.marked.is_some()
+        {
             return;
         }
         editor.cursor = index;
@@ -328,6 +369,7 @@ impl Desk {
             return;
         }
         self.sync_scope();
+        let readonly = self.scope_readonly();
         let Some(editor) = &mut self.scope_editor else {
             return;
         };
@@ -352,7 +394,15 @@ impl Desk {
             }
             "escape" => self.scope_back(w, cx),
             "m" if cmd && shift => self.close_scope(w, cx),
-            "1" if cmd => self.scope_tab(Category::Pending, w, cx),
+            "1" if cmd => self.scope_tab(
+                if readonly {
+                    Category::Keys
+                } else {
+                    Category::Pending
+                },
+                w,
+                cx,
+            ),
             "2" if cmd => self.scope_tab(Category::Pairs, w, cx),
             "3" if cmd => self.scope_tab(Category::Excluded, w, cx),
             "z" if cmd => self.scope_undo(w, cx),
@@ -375,7 +425,7 @@ impl Desk {
                 }
             }
             "enter" if editing || self.focus.is_focused(w) => {
-                if self.review.is_some() {
+                if readonly {
                     self.focus.focus(w, cx);
                 } else if self.column_query.error.is_none() {
                     self.scope_action(cursor, false, w, cx);

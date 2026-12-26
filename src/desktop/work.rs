@@ -18,6 +18,7 @@ pub(super) const PAGE: usize = 100;
 #[derive(PartialEq, Eq, Clone, Copy)]
 pub(super) enum TaskType {
     Preview,
+    SaveRule,
     Compare,
     Fetch,
     Search,
@@ -94,6 +95,8 @@ impl Navigation {
 
 pub(super) enum Output {
     Previews(Vec<(usize, Source)>, bool),
+    Rule(Box<super::rule_flow::RuleDraft>),
+    SavedRule(PathBuf),
     Reformatted(usize, Box<Source>),
     Compared(Arc<Comparison>, Vec<Difference>),
     Page {
@@ -244,12 +247,21 @@ impl Desk {
             cx.notify();
             return false;
         }
-        let exporting = job.mode == TaskType::Export;
+        let exporting = matches!(job.mode, TaskType::Export | TaskType::SaveRule);
         drop(job);
         let mut search = self.search.take();
         let steps = search.as_mut().map_or(0, |s| std::mem::take(&mut s.steps));
         let mut follow = None;
         match result {
+            Ok(Output::SavedRule(path)) => {
+                let file = super::rule_flow::filename(&path);
+                self.notice(
+                    i::CIRCLE_CHECK,
+                    format!("已保存规则 {file}"),
+                    Some(path),
+                    cx,
+                );
+            }
             Ok(Output::Export(path)) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 self.notice(i::CIRCLE_CHECK, format!("已导出 {name}"), Some(path), cx);
@@ -264,6 +276,7 @@ impl Desk {
                 self.error(message, cx);
             }
             Err(error) => self.retry_error(error, cx),
+            Ok(Output::Rule(draft)) => self.dialog = Some(super::dialogs::Dialog::Rule(draft)),
             Ok(Output::Reformatted(side, source)) => self.reformatted(side, *source, cx),
             Ok(Output::Previews(sources, auto)) => {
                 if !auto {
@@ -334,17 +347,21 @@ impl Desk {
         let [Some(left), Some(right)] = &self.sources else {
             return;
         };
-        let keys = self.key_names();
-        let mut options = Options::new(left.input.clone(), right.input.clone(), keys);
+        // Bind the current choices to the two previews. The comparison opens
+        // the files again, so it must reject drift even after a successful load.
+        let profile = match self.current_rule() {
+            Ok(rule) => rule,
+            Err(error) => return self.error(error.to_string(), cx),
+        };
+        let mut options = Options::new(
+            left.input.clone(),
+            right.input.clone(),
+            profile.keys().to_vec(),
+        );
         options.memory_mib = self.settings.memory_mib;
         options.temp_dir = self.settings.temp_dir.clone();
-        let rules = self
-            .projection
-            .as_ref()
-            .map(|p| p.rules.clone())
-            .unwrap_or_default();
         self.launch(TaskType::Compare, cx, move |cancel, progress| {
-            let answer = reconcile::compare_with_rules(&options, &rules, cancel, progress)?;
+            let answer = reconcile::compare_with_profile(&options, &profile, cancel, progress)?;
             let first = answer.page(None, 0, PAGE)?;
             Ok(Output::Compared(Arc::new(answer), first))
         });

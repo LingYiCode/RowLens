@@ -59,13 +59,15 @@ impl Desk {
         let ui = self.theme;
         let searching = !self.column_query.value.trim().is_empty();
         let draft = &e.draft;
-        let editing = self.review.is_none();
+        let editing = !self.scope_readonly();
         let [a, b] = draft.pending;
         let [x, y] = draft.excluded;
         let origin = e.origin();
         let valid = draft.valid();
         let dense = self.compact;
-        let heading = if !editing {
+        let heading = if self.rule_parent.is_some() {
+            "规则明细"
+        } else if !editing {
             "本次对比范围"
         } else if let Some(item) = origin {
             if item.side == 0 {
@@ -76,7 +78,9 @@ impl Desk {
         } else {
             "配对与排除列"
         };
-        let info = if !editing {
+        let info = if self.rule_parent.is_some() {
+            "只读 · 以下列名和顺序来自规则。"
+        } else if !editing {
             "仅保留配对列的值。已排除列只列出名称。"
         } else if origin.is_some() {
             "仅显示另一侧尚未配对的列。"
@@ -86,7 +90,11 @@ impl Desk {
             "同名列已自动配对。可拆开重新指定，或排除无需比较的列。样本取自各表首条记录。"
         };
         let tabs = [
-            ("待处理", Category::Pending, a + b),
+            if editing {
+                ("待处理", Category::Pending, a + b)
+            } else {
+                ("匹配键", Category::Keys, draft.key_count)
+            },
             ("已配对", Category::Pairs, draft.pairs),
             ("已排除", Category::Excluded, x + y),
         ];
@@ -143,6 +151,7 @@ impl Desk {
                             } else {
                                 match e.category {
                                     Category::Pending => "所有列均已配对或排除",
+                                    Category::Keys => "尚无匹配键",
                                     Category::Pairs => "尚无已配对列",
                                     Category::Excluded => "未排除任何列",
                                 }
@@ -198,6 +207,8 @@ impl Desk {
                     ui.primary("scope-apply", !blocked)
                         .child(if editing {
                             "应用范围"
+                        } else if self.rule_parent.is_some() {
+                            "返回规则"
                         } else {
                             "返回审阅"
                         })
@@ -238,28 +249,21 @@ impl Desk {
                     .flex_none()
                     .gap(px(6.))
                     .when(origin.is_none(), |r| {
-                        r.children(
-                            tabs.into_iter()
-                                .enumerate()
-                                .filter(|(_, (_, cat, _))| editing || *cat != Category::Pending)
-                                .map(|(index, (name, cat, n))| {
-                                    let active = cat == e.category;
-                                    ui.ghost(("scope-tab", index))
-                                        .child(name)
-                                        .child(number(n as u64))
-                                        .when(active, |b| {
-                                            b.bg(ui.paint(MINT))
-                                                .text_color(ui.paint(GREEN))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                        })
-                                        .tooltip(
-                                            ui.tip(format!("{name}   Ctrl / ⌘ + {}", index + 1)),
-                                        )
-                                        .on_click(cx.listener(move |app, _, w, cx| {
-                                            app.scope_tab(cat, w, cx)
-                                        }))
-                                }),
-                        )
+                        r.children(tabs.into_iter().enumerate().map(|(index, (name, cat, n))| {
+                            let active = cat == e.category;
+                            ui.ghost(("scope-tab", index))
+                                .child(name)
+                                .child(number(n as u64))
+                                .when(active, |b| {
+                                    b.bg(ui.paint(MINT))
+                                        .text_color(ui.paint(GREEN))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                })
+                                .tooltip(ui.tip(format!("{name}   Ctrl / ⌘ + {}", index + 1)))
+                                .on_click(
+                                    cx.listener(move |app, _, w, cx| app.scope_tab(cat, w, cx)),
+                                )
+                        }))
                     })
                     .when_some(origin, |r, f| {
                         let name = self
@@ -355,7 +359,7 @@ impl Desk {
             [other, Some(f)]
         };
         let key = a.and_then(|field| e.draft.key(field));
-        let editing = self.review.is_none();
+        let editing = !self.scope_readonly();
         let sample = editing && e.category != Category::Excluded;
         let label = match (origin, e.draft.link(f)) {
             (Some(_), _) => "配对",
@@ -365,7 +369,7 @@ impl Desk {
         };
         let values = self.tables().expect("visible column scope");
         let tip = |item: Option<Field>| {
-            item.map_or_else(|| "—".into(), |item| compact(item.name(values), 90))
+            item.map_or_else(|| "—".into(), |item| visible(item.name(values), 180))
         };
         let status = if e.category == Category::Excluded {
             "已排除"

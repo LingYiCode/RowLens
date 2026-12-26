@@ -234,6 +234,31 @@ impl Theme {
         move |_, cx| cx.new(|_| Tip(label.clone(), self)).into()
     }
 }
+// Keep filenames, headers and preview text on one line. A directional marker
+// or a hidden control in an untrusted heading must not reorder the dialog.
+pub(super) fn visible(value: &str, max: usize) -> String {
+    let mut text = String::new();
+    let mut chars = value.chars();
+    for ch in chars.by_ref().take(max) {
+        match ch {
+            '\r' => text.push_str("[CR]"),
+            '\n' => text.push_str("[LF]"),
+            '\t' => text.push_str("[TAB]"),
+            c if c.is_control()
+                || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}') =>
+            {
+                text.push_str(&format!("[U+{:04X}]", c as u32));
+            }
+            _ => text.push(ch),
+        }
+    }
+    if chars.next().is_some() {
+        text.push('…');
+    }
+    text
+}
+
 pub(super) fn compact(value: &str, max: usize) -> String {
     let mut chars = value.chars();
     let mut result = chars

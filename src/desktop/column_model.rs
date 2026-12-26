@@ -85,6 +85,7 @@ pub(super) enum Link {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Category {
     Pending,
+    Keys,
     Pairs,
     Excluded,
 }
@@ -102,6 +103,7 @@ pub(super) struct Draft {
     pub pending: [usize; 2],
     pub excluded: [usize; 2],
     pub pairs: usize,
+    pub key_count: usize,
 }
 
 impl Draft {
@@ -131,6 +133,7 @@ impl Draft {
             pending: [0; 2],
             excluded: [0; 2],
             pairs: 0,
+            key_count: keys.len(),
         };
         draft.recount();
         draft
@@ -189,8 +192,9 @@ impl Draft {
                     (Category::Pending, Link::Pending) | (Category::Excluded, Link::Excluded) => {
                         matches(item)
                     }
-                    (Category::Pairs, Link::Paired(j)) if side == 0 => {
-                        matches(item) || matches(item.other(j))
+                    (Category::Pairs | Category::Keys, Link::Paired(j)) if side == 0 => {
+                        (category != Category::Keys || self.ranks[index].is_some())
+                            && (matches(item) || matches(item.other(j)))
                     }
                     _ => false,
                 };
@@ -198,6 +202,9 @@ impl Draft {
                     out.push(item);
                 }
             }
+        }
+        if category == Category::Keys {
+            out.sort_unstable_by_key(|field| self.ranks[field.index]);
         }
     }
 
@@ -368,6 +375,26 @@ mod tests {
         assert!(draft.rules(tables).is_err());
         draft.disconnect(b(1));
         assert_eq!(draft.pending, [0, 1]);
+    }
+
+    #[test]
+    fn rule_keys_follow_the_composite_key_order_and_search_both_names() {
+        let left = names(16_384);
+        let mut right = left.clone();
+        right[16383] = "结算行号".into();
+        let headers = [left.as_slice(), right.as_slice()];
+        let keys = [left[16383].clone(), left[3].clone(), left[0].clone()];
+        let mut draft = Draft::new(headers, None, &keys);
+        draft.pair(a(16383), b(16383));
+        let mut rows = Vec::new();
+        draft.filter(headers, Category::Keys, None, "", &mut rows);
+        assert_eq!(rows, [a(16383), a(3), a(0)]);
+        assert_eq!(draft.key_count, 3);
+        draft.filter(headers, Category::Keys, None, "结算", &mut rows);
+        assert_eq!(rows, [a(16383)]);
+        draft.filter(headers, Category::Keys, None, "字段_1", &mut rows);
+        assert_eq!(rows, [a(16383)]);
+        assert_eq!(draft.key(rows[0]), Some(1));
     }
 
     #[test]
