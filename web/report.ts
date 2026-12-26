@@ -409,11 +409,14 @@ function start(report: Report) {
   function closeSheet() {
     columnAnchor = visibleColumn();
     sheet.close();
+    // Restore the current row synchronously. A later close event can arrive
+    // after the user has already moved to search or opened another dialog.
+    records.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus({ preventScroll: true });
   }
   button("back").onclick = closeSheet;
-  sheet.oncancel = () => { columnAnchor = visibleColumn(); };
-  sheet.onclose = () => {
-    records.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus({ preventScroll: true });
+  sheet.oncancel = event => {
+    event.preventDefault();
+    closeSheet();
   };
   button("help").onclick = () => guide.showModal();
   get("#guide button").onclick = () => guide.close();
@@ -519,7 +522,7 @@ function start(report: Report) {
   function layout() {
     if (mobile.matches) sheet.append(inspector);
     else {
-      if (sheet.open) sheet.close();
+      if (sheet.open) closeSheet();
       get("main").append(inspector);
     }
   }
