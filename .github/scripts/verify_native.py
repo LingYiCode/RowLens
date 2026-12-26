@@ -7,6 +7,7 @@ import csv
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -93,6 +94,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=("debug", "release"), default="debug")
     parser.add_argument("--cli-only", action="store_true")
+    parser.add_argument("--snapshot-dir", type=Path, help="Save only the built-in demo for OS parity checks.")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     binaries = Path(os.environ.get("CARGO_TARGET_DIR") or root / "target").resolve() / args.profile
@@ -101,6 +103,10 @@ def main():
         folder = Path(tmp) / "跨平台 验收"
         folder.mkdir()
         verify_cli(binaries / f"rowlens{suffix}", folder)
+        if args.snapshot_dir:
+            args.snapshot_dir.mkdir(parents=True, exist_ok=True)
+            for ext in ("csv", "html"):
+                shutil.copyfile(folder / f"示例.{ext}", args.snapshot_dir / f"demo.{ext}")
         if not args.cli_only:
             subprocess.run([binaries / f"rowlens-desktop{suffix}", "--smoke-test"],
                            cwd=folder, check=True, timeout=90)

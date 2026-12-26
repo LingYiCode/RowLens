@@ -23,9 +23,9 @@ gh run list --workflow release.yml --limit 5
 | --- | --- | --- |
 | Windows 2025 | x64 | ZIP 中有 `rowlens.exe` 和 `rowlens-desktop.exe` |
 | Ubuntu 24.04 | x64 | tar.gz 中有 `rowlens` 和 `rowlens-desktop` |
-| macOS 15 | Apple Silicon | tar.gz 中有 `rowlens` 和 `RowLens.app` |
+| macOS 26 | Apple Silicon | tar.gz 中有 `rowlens` 和 `RowLens.app` |
 
-Windows 构建没有商业代码签名。macOS 应用仅使用本机临时签名，未做开发者签名或公证。自动化逐字段核对 CSV 和 HTML，启动 GPUI 窗口，运行示例对账、分类筛选及记录切换。发布前还应人工检查不同缩放比例、系统文件选择器和导出位置。
+Windows 构建没有商业代码签名。macOS 应用仅使用本机临时签名，未做开发者签名或公证。自动化逐字段核对 CSV 和 HTML，启动 GPUI 窗口，运行示例对账、分类筛选及记录切换。全平台构建另有独立作业检查三端示例 CSV 和 HTML 是否逐字节一致。示例制品仅包含内置虚构订单，保留 7 天。发布前还应人工检查不同缩放比例、系统文件选择器和导出位置。
 
 ## 发布与校验
 
@@ -36,6 +36,6 @@ Windows 构建没有商业代码签名。macOS 应用仅使用本机临时签名
 ## 权限与维护
 
 - 只有标签的发布任务有 `contents: write`。其他任务只读，检出步骤不保留凭据，缓存仅包含依赖下载。
-- 若需要阻止未通过检查的合并，可在分支规则中添加 `Test ubuntu-24.04`、`Test windows-2025` 和 `Test macos-15`。工作流不会自行修改仓库规则。
+- 若需要阻止未通过检查的合并，可在分支规则中添加 `Test ubuntu-24.04`、`Test windows-2025`、`Test macos-26` 和 `Compare exported bytes across platforms`。工作流不会自行修改仓库规则。
 - 升级 Actions 时核对上游标签对应的完整提交 SHA。更新 actionlint 或 cargo-audit 时同步更新校验值。审计结果需由维护者评估和处理。
 - 平台依赖参考 [GPUI 构建说明](https://github.com/zed-industries/gpui/tree/main/docs/src/platforms)，运行器标签参考 [GitHub 官方列表](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)。

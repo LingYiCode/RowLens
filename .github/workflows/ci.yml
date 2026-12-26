@@ -18,8 +18,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: checks-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: checks-${{ github.workflow }}-${{ inputs.platform || 'native' }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' && !inputs.package }}
 
 jobs:
   check:
@@ -31,8 +31,8 @@ jobs:
           ${{ fromJSON(
             inputs.platform == 'windows' && '["windows-2025"]' ||
             inputs.platform == 'linux' && '["ubuntu-24.04"]' ||
-            inputs.platform == 'macos' && '["macos-15"]' ||
-            '["windows-2025","ubuntu-24.04","macos-15"]'
+            inputs.platform == 'macos' && '["macos-26"]' ||
+            '["windows-2025","ubuntu-24.04","macos-26"]'
           ) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -102,7 +102,18 @@ jobs:
             Windows) cmd=(python) ;;
             macOS) cmd=(python3) ;;
           esac
-          "${cmd[@]}" .github/scripts/verify_native.py --profile "$PROFILE"
+          "${cmd[@]}" .github/scripts/verify_native.py --profile "$PROFILE" --snapshot-dir dist/fixture
+
+      - name: Share synthetic outputs for comparison
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !inputs.platform || inputs.platform == 'all' }}
+        with:
+          name: example-${{ runner.os }}
+          path: |
+            dist/fixture/demo.csv
+            dist/fixture/demo.html
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Archive verified binaries
         if: inputs.package
@@ -122,3 +133,25 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
+
+  parity:
+    name: Compare exported bytes across platforms
+    needs: check
+    if: ${{ !inputs.platform || inputs.platform == 'all' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: example-*
+          path: examples
+
+      - name: Compare complete CSV and offline HTML
+        working-directory: examples
+        run: |
+          for output in demo.csv demo.html; do
+            test -s "example-Linux/$output"
+            cmp "example-Linux/$output" "example-Windows/$output"
+            cmp "example-Linux/$output" "example-macOS/$output"
+            sha256sum "example-Linux/$output"
+          done
