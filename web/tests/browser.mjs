@@ -516,6 +516,8 @@ try {
   const scopeQuery = locate("#scope-query");
   const scopeView = locate("#scope-view");
   const scopeRows = locate("#scope-list tr");
+  const scopeTable = locate(".scope-table");
+  const scopeHint = locate("#scope-hint");
   await press("Control+Shift+f");
   await fieldQuery.fill("结算");
   assert.equal(await locate("#fields tr").count(), 1);
@@ -532,14 +534,21 @@ try {
   await snapshot("scope-pairs");
   assert.equal(await locate("#scope-range").textContent(), "共 48 项");
   assert.ok(await locate("#scope-next").isHidden());
-  assert.ok(await locate("#scope-hint").isVisible());
+  // ResizeObserver measures overflow after the dialog enters layout.
+  // A synchronous visibility probe can still see the closed dialog's state.
+  await scopeHint.waitFor({ state: "visible" });
+  assert.ok(await scopeTable.evaluate(t => t.scrollHeight > t.clientHeight && t.scrollTop === 0));
+  assert.equal(await scopeHint.textContent(), "↓ 向下滚动");
   await press("Enter");
   assert.ok(await focused(".scope-table"));
   await press("End");
   await page.waitForFunction(() => document.querySelector("#scope-hint").textContent.includes("向上"));
+  assert.ok(await scopeTable.evaluate(t => Math.abs(t.scrollHeight - t.clientHeight - t.scrollTop) <= 1));
   assert.match(await scopeRows.last().textContent(), /商品属性48/);
   await scopeView.selectOption("keys");
   assert.equal(await scopeRows.count(), 2);
+  await scopeHint.waitFor({ state: "hidden" });
+  assert.ok(await scopeTable.evaluate(t => t.scrollHeight <= t.clientHeight));
   assert.match(await scopeRows.first().textContent(), /键 1明细编号/);
   await scopeView.selectOption("renamed");
   assert.equal(await scopeRows.count(), 2);
