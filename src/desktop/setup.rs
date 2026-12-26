@@ -1,6 +1,6 @@
 use gpui::{
     ClipboardEntry, Context, Div, ExternalPaths, FontWeight, ScrollStrategy,
-    UniformListScrollHandle, Window, div, img, prelude::*, px, rgb, uniform_list,
+    UniformListScrollHandle, Window, div, img, prelude::*, px, uniform_list,
 };
 use reconcile::{Input, Preview};
 use std::{collections::HashMap, path::PathBuf};
@@ -20,7 +20,7 @@ const LABELS: [&str; 2] = ["原表", "新表"];
 
 // Keep the identifying suffix visible when long names share a prefix.
 // Let GPUI fit the leading text to the actual font and available width.
-pub(super) fn header_label(name: &str, color: u32) -> Div {
+pub(super) fn header_label(ui: Theme, name: &str, color: Tone) -> Div {
     let cut = if name.chars().nth(7).is_some() {
         let tail = if name.ends_with(|ch: char| ch.is_ascii()) {
             4
@@ -38,9 +38,9 @@ pub(super) fn header_label(name: &str, color: u32) -> Div {
     row()
         .overflow_hidden()
         .font_weight(FontWeight::MEDIUM)
-        .child(text(compact(head, 100), 14., color).truncate())
+        .child(ui.text(compact(head, 100), 14., color).truncate())
         .when(!end.is_empty(), |r| {
-            r.child(text(compact(end, 4), 14., color).flex_none())
+            r.child(ui.text(compact(end, 4), 14., color).flex_none())
         })
 }
 
@@ -557,6 +557,7 @@ impl Desk {
 
 impl Desk {
     pub(super) fn setup_view(&self, cx: &mut Context<Self>) -> Div {
+        let ui = self.theme;
         let is_empty = self.sources.iter().all(Option::is_none);
         let dense = self.compact;
         let content = col()
@@ -584,7 +585,7 @@ impl Desk {
                         .gap(px(10.))
                         .child(self.file_panel(0, cx))
                         .child(
-                            symbol("swap", i::ARROW_RIGHT_LEFT, "交换原表和新表")
+                            ui.symbol("swap", i::ARROW_RIGHT_LEFT, "交换原表和新表")
                                 .on_click(cx.listener(|view, _, _, cx| view.swap(cx))),
                         )
                         .child(self.file_panel(1, cx)),
@@ -596,19 +597,21 @@ impl Desk {
                         .gap(px(9.))
                         .child(self.sample_status(cx))
                         .child(
-                            ghost("restart")
-                                .child(icon(i::ROTATE_CCW, 15.))
+                            ui.ghost("restart")
+                                .child(ui.icon(i::ROTATE_CCW, 15.))
                                 .child("重新选择")
                                 .on_click(cx.listener(|view, _, _, cx| view.reset(cx))),
                         )
                         .child(
-                            primary("compare", ready)
+                            ui.primary("compare", ready)
                                 .child("开始对账")
-                                .child(icon(i::ARROW_RIGHT, 16.).text_color(rgb(if ready {
-                                    PAPER
-                                } else {
-                                    MUTED
-                                })))
+                                .child(
+                                    ui.icon(i::ARROW_RIGHT, 16.).text_color(ui.paint(if ready {
+                                        ON_GREEN
+                                    } else {
+                                        MUTED
+                                    })),
+                                )
                                 .when(ready, |b| {
                                     b.on_click(cx.listener(|app, _, _, cx| app.compare(cx)))
                                 }),
@@ -618,6 +621,7 @@ impl Desk {
     }
 
     fn welcome(&self, cx: &mut Context<Self>) -> Div {
+        let ui = self.theme;
         let dense = self.compact;
         col()
             .w_full()
@@ -630,12 +634,12 @@ impl Desk {
                     .child(
                         col()
                             .gap(px(6.))
-                            .child(title("选择两份表格", if dense { 24. } else { 29. }))
-                            .child(text("按匹配列对齐记录，行和列的顺序可以不同。", 14., MUTED)),
+                            .child(ui.title("选择两份表格", if dense { 24. } else { 29. }))
+                            .child(ui.text("按匹配列对齐记录，行和列的顺序可以不同。", 14., MUTED)),
                     )
                     .child(
-                        button("open-pair")
-                            .child(icon(i::FOLDER_OPEN, 16.))
+                        ui.button("open-pair")
+                            .child(ui.icon(i::FOLDER_OPEN, 16.))
                             .child("同时选择两份")
                             .on_click(cx.listener(|app, _, w, cx| app.browse(0, true, w, cx))),
                     ),
@@ -652,45 +656,46 @@ impl Desk {
                     .p(px(if dense { 13. } else { 18. }))
                     .rounded(px(13.))
                     .border_1()
-                    .border_color(rgb(LINE))
-                    .bg(rgb(0xecf2ef))
+                    .border_color(ui.paint(LINE))
+                    .bg(ui.paint(HEADER))
                     .child(
                         row()
                             .size(px(38.))
                             .justify_center()
-                            .bg(rgb(PAPER))
+                            .bg(ui.paint(PAPER))
                             .rounded(px(9.))
-                            .text_color(rgb(GREEN))
-                            .child(icon(i::TABLE2, 19.).text_color(rgb(GREEN))),
+                            .text_color(ui.paint(GREEN))
+                            .child(ui.icon(i::TABLE2, 19.).text_color(ui.paint(GREEN))),
                     )
                     .child(
                         col()
                             .flex_1()
                             .gap(px(3.))
-                            .child(title("试用订单示例", 14.))
-                            .child(text(
+                            .child(ui.title("试用订单示例", 14.))
+                            .child(ui.text(
                                 "用两份订单练习组合键匹配，查看价格变动和重复记录。",
                                 13.,
                                 MUTED,
                             )),
                     )
                     .child(
-                        button("sample")
+                        ui.button("sample")
                             .child("载入示例")
-                            .child(icon(i::ARROW_RIGHT, 15.))
+                            .child(ui.icon(i::ARROW_RIGHT, 15.))
                             .on_click(cx.listener(|view, _, _, cx| view.open_sample(false, cx))),
                     ),
             )
     }
 
     fn privacy(&self) -> Div {
+        let ui = self.theme;
         let pending = self.job.is_some();
         row()
             .flex_none()
             .mt(px(if self.compact { 14. } else { 26. }))
             .gap(px(7.))
-            .text_color(rgb(MUTED))
-            .child(icon(
+            .text_color(ui.paint(MUTED))
+            .child(ui.icon(
                 if pending {
                     i::FILE_SEARCH
                 } else {
@@ -698,7 +703,7 @@ impl Desk {
                 },
                 15.,
             ))
-            .child(text(
+            .child(ui.text(
                 if pending {
                     "正在读取表头和样本…"
                 } else {
@@ -710,11 +715,17 @@ impl Desk {
     }
 
     fn drop_area(&self, side: usize, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let ui = self.theme;
         let dense = self.compact;
-        let art = if side == 0 { "before.svg" } else { "after.svg" };
+        let art = match (side, ui) {
+            (0, Theme::Light) => "before.svg",
+            (0, Theme::Dark) => "before-dark.svg",
+            (_, Theme::Light) => "after.svg",
+            (_, Theme::Dark) => "after-dark.svg",
+        };
         let accent = if side == 0 { PURPLE } else { GREEN };
         let tint = if side == 0 { LILAC } else { MINT };
-        clickable(("drop", side))
+        ui.clickable(("drop", side))
             .relative()
             .flex_1()
             .flex_col()
@@ -723,18 +734,20 @@ impl Desk {
             .h(px(if dense { 222. } else { 294. }))
             .rounded(px(16.))
             .border_1()
-            .bg(rgb(PAPER))
-            .border_color(rgb(LINE))
+            .bg(ui.paint(PAPER))
+            .border_color(ui.paint(LINE))
             .shadow_sm()
-            .hover(move |style| style.border_color(rgb(accent)))
-            .active(move |style| style.bg(rgb(tint)))
-            .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_color(rgb(accent)).bg(rgb(tint)))
+            .hover(move |style| style.border_color(ui.paint(accent)))
+            .active(move |style| style.bg(ui.paint(tint)))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| {
+                s.border_color(ui.paint(accent)).bg(ui.paint(tint))
+            })
             .on_drop(cx.listener(move |app, files: &ExternalPaths, _, cx| {
                 cx.stop_propagation();
                 app.place_files(side, files.paths().to_vec(), cx);
             }))
             .on_click(cx.listener(move |app, _, w, cx| app.browse(side, false, w, cx)))
-            .child(div().absolute().top(px(16.)).left(px(16.)).child(tag(
+            .child(div().absolute().top(px(16.)).left(px(16.)).child(ui.tag(
                 if side == 0 {
                     "A   原表"
                 } else {
@@ -751,8 +764,8 @@ impl Desk {
                 col()
                     .items_center()
                     .gap(px(4.))
-                    .child(title(format!("拖入{}", LABELS[side]), 18.))
-                    .child(text("UTF-8 编码的 CSV 或 TSV 文件", 13., MUTED)),
+                    .child(ui.title(format!("拖入{}", LABELS[side]), 18.))
+                    .child(ui.text("UTF-8 编码的 CSV 或 TSV 文件", 13., MUTED)),
             )
             .child(
                 row()
@@ -761,35 +774,41 @@ impl Desk {
                     .gap(px(7.))
                     .rounded(px(8.))
                     .px(px(14.))
-                    .bg(rgb(tint))
-                    .text_color(rgb(accent))
-                    .child(icon(i::PLUS, 15.).text_color(rgb(accent)))
-                    .child(text("选择文件", 13., accent).font_weight(FontWeight::MEDIUM)),
+                    .bg(ui.paint(tint))
+                    .text_color(ui.paint(accent))
+                    .child(ui.icon(i::PLUS, 15.).text_color(ui.paint(accent)))
+                    .child(
+                        ui.text("选择文件", 13., accent)
+                            .font_weight(FontWeight::MEDIUM),
+                    ),
             )
     }
 
     fn file_panel(&self, side: usize, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let ui = self.theme;
         let accent = if side == 0 { PURPLE } else { GREEN };
         let tint = if side == 0 { LILAC } else { MINT };
         let file = self.sources[side].as_ref();
         let h = if self.compact { 68. } else { 82. };
-        clickable(("file", side))
+        ui.clickable(("file", side))
             .flex_1()
             .gap(px(12.))
             .h(px(h))
             .px(px(14.))
             .border_1()
             .rounded(px(11.))
-            .border_color(rgb(LINE))
-            .bg(rgb(PAPER))
-            .hover(move |s| s.border_color(rgb(accent)))
-            .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_color(rgb(accent)).bg(rgb(tint)))
+            .border_color(ui.paint(LINE))
+            .bg(ui.paint(PAPER))
+            .hover(move |s| s.border_color(ui.paint(accent)))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| {
+                s.border_color(ui.paint(accent)).bg(ui.paint(tint))
+            })
             .on_drop(cx.listener(move |app, files: &ExternalPaths, _, cx| {
                 cx.stop_propagation();
                 app.place_files(side, files.paths().to_vec(), cx);
             }))
             .on_click(cx.listener(move |app, _, w, cx| app.browse(side, false, w, cx)))
-            .child(tag(
+            .child(ui.tag(
                 if side == 0 {
                     "A   原表"
                 } else {
@@ -799,8 +818,8 @@ impl Desk {
             ))
             .when(file.is_none(), |panel| {
                 panel
-                    .child(icon(i::PLUS, 16.))
-                    .child(text("点击选择，或拖入文件", 14., TEXT))
+                    .child(ui.icon(i::PLUS, 16.))
+                    .child(ui.text("点击选择，或拖入文件", 14., TEXT))
             })
             .when_some(file, |panel, s| {
                 let (summary, delim, fg) = match &s.preview {
@@ -813,42 +832,45 @@ impl Desk {
                 };
                 panel
                     .child(
-                        col().flex_1().child(title(s.name(), 14.).truncate()).child(
-                            row()
-                                .gap(px(9.))
-                                .child(text(summary, 12., fg).truncate())
-                                .child(
-                                    ghost(("delimiter", side))
-                                        .h(px(23.))
-                                        .gap(px(3.))
-                                        .px(px(5.))
-                                        .child(text(delimiter_name(delim), 12., MUTED))
-                                        .child(icon(i::CHEVRON_DOWN, 12.))
-                                        .tooltip(tip("设置分隔符"))
-                                        .on_click(cx.listener(move |view, _, w, cx| {
-                                            cx.stop_propagation();
-                                            view.show_dialog(Dialog::Delimiter(side), w, cx);
-                                        })),
-                                ),
-                        ),
+                        col()
+                            .flex_1()
+                            .child(ui.title(s.name(), 14.).truncate())
+                            .child(
+                                row()
+                                    .gap(px(9.))
+                                    .child(ui.text(summary, 12., fg).truncate())
+                                    .child(
+                                        ui.ghost(("delimiter", side))
+                                            .h(px(23.))
+                                            .gap(px(3.))
+                                            .px(px(5.))
+                                            .child(ui.text(delimiter_name(delim), 12., MUTED))
+                                            .child(ui.icon(i::CHEVRON_DOWN, 12.))
+                                            .tooltip(ui.tip("设置分隔符"))
+                                            .on_click(cx.listener(move |view, _, w, cx| {
+                                                cx.stop_propagation();
+                                                view.show_dialog(Dialog::Delimiter(side), w, cx);
+                                            })),
+                                    ),
+                            ),
                     )
                     .child(
-                        symbol(("remove", side), i::X, "移除此文件").on_click(cx.listener(
-                            move |view, _, _, cx| {
+                        ui.symbol(("remove", side), i::X, "移除此文件")
+                            .on_click(cx.listener(move |view, _, _, cx| {
                                 cx.stop_propagation();
                                 if view.job.is_none() {
                                     view.sources[side] = None;
                                     view.reset_preview();
                                     cx.notify();
                                 }
-                            },
-                        )),
+                            })),
                     )
-                    .tooltip(tip(compact(&s.input.path.to_string_lossy(), 180)))
+                    .tooltip(ui.tip(compact(&s.input.path.to_string_lossy(), 180)))
             })
     }
 
     fn preview_panel(&self, cx: &mut Context<Self>) -> Div {
+        let ui = self.theme;
         let n = self.columns.visible.len();
         let total = self.headers().len();
         let samples = self
@@ -873,7 +895,7 @@ impl Desk {
                     .flex_none()
                     .gap(px(10.))
                     .h(px(34.))
-                    .child(title("选择匹配列", 18.).mr(px(4.)))
+                    .child(ui.title("选择匹配列", 18.).mr(px(4.)))
                     .when(total > 0, |r| {
                         r.child(
                             self.column_field(cx)
@@ -883,16 +905,16 @@ impl Desk {
                     .child(div().flex_1())
                     .when(samples > 0, |r| {
                         r.child(
-                            symbol("sample-prev", i::CHEVRON_LEFT, "上一条样本")
+                            ui.symbol("sample-prev", i::CHEVRON_LEFT, "上一条样本")
                                 .opacity(if index > 0 { 1. } else { 0.3 })
                                 .on_click(cx.listener(|app, _, _, cx| {
                                     app.preview_index = app.preview_index.saturating_sub(1);
                                     cx.notify();
                                 })),
                         )
-                        .child(text(format!("样本 {} / {}", index + 1, samples), 13., TEXT))
+                        .child(ui.text(format!("样本 {} / {}", index + 1, samples), 13., TEXT))
                         .child(
-                            symbol("sample-next", i::CHEVRON_RIGHT, "下一条样本")
+                            ui.symbol("sample-next", i::CHEVRON_RIGHT, "下一条样本")
                                 .opacity(if index + 1 < samples { 1. } else { 0.3 })
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     app.preview_index = (app.preview_index + 1).min(samples - 1);
@@ -908,13 +930,13 @@ impl Desk {
                         .gap(px(7.))
                         .flex_none()
                         .rounded(px(8.))
-                        .bg(rgb(SAND))
+                        .bg(ui.paint(SAND))
                         .px(px(12.))
                         .py(px(6.))
-                        .text_color(rgb(AMBER))
-                        .child(icon(i::CIRCLE_ALERT, 15.).text_color(rgb(AMBER)))
-                        .child(text(e.clone(), 13., AMBER).truncate())
-                        .tooltip(tip(e.clone())),
+                        .text_color(ui.paint(AMBER))
+                        .child(ui.icon(i::CIRCLE_ALERT, 15.).text_color(ui.paint(AMBER)))
+                        .child(ui.text(e.clone(), 13., AMBER).truncate())
+                        .tooltip(ui.tip(e.clone())),
                 )
             })
             .child(
@@ -928,22 +950,23 @@ impl Desk {
                             .h_full()
                             .overflow_hidden()
                             .border_1()
-                            .border_color(rgb(LINE))
+                            .border_color(ui.paint(LINE))
                             .rounded(px(11.))
-                            .bg(rgb(PAPER))
+                            .bg(ui.paint(PAPER))
                             .child(
                                 row()
                                     .flex_none()
-                                    .bg(rgb(0xeff3f1))
+                                    .bg(ui.paint(HEADER))
+                                    .rounded_t(px(10.))
                                     .h(px(36.))
                                     .px(px(18.))
                                     .gap(px(12.))
-                                    .child(text(heading, 13., TEXT).flex_1())
-                                    .child(text("A   原表样本", 13., PURPLE).flex_1())
-                                    .child(text("B   新表样本", 13., GREEN).flex_1()),
+                                    .child(ui.text(heading, 13., TEXT).flex_1())
+                                    .child(ui.text("A   原表样本", 13., PURPLE).flex_1())
+                                    .child(ui.text("B   新表样本", 13., GREEN).flex_1()),
                             )
                             .when(n == 0, |d| {
-                                d.child(row().flex_1().justify_center().child(text(
+                                d.child(row().flex_1().justify_center().child(ui.text(
                                     if total == 0 {
                                         "暂无可预览的列"
                                     } else {
@@ -966,6 +989,7 @@ impl Desk {
                                     )
                                     .track_scroll(&self.preview_scroll)
                                     .with_decoration(super::scroll::Scrollbar::new(
+                                        ui,
                                         &self.preview_scroll,
                                         cx,
                                     ))
@@ -980,6 +1004,7 @@ impl Desk {
     }
 
     fn preview_row(&self, ix: usize, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let ui = self.theme;
         let focus = self.from_keyboard && !self.order_active && self.columns.cursor == ix;
         let ix = self.columns.visible[ix];
         let h = &self.headers()[ix];
@@ -990,16 +1015,21 @@ impl Desk {
             .h(px(if self.compact { 36. } else { 43. }))
             .cursor_pointer()
             .border_b_1()
-            .border_color(rgb(FAINT))
-            .bg(rgb(if selected { 0xeff9f4 } else { PAPER }))
-            .hover(|s| s.bg(rgb(0xe7f1ec)))
+            .border_color(ui.paint(FAINT))
+            .bg(ui.paint(if selected { SELECTED } else { PAPER }))
+            .hover(|s| s.bg(ui.paint(HOVER)))
             .on_click(cx.listener(move |app, _, w, cx| {
                 if !app.column_query.focus.is_focused(w) {
                     app.focus.focus(w, cx);
                 }
                 app.toggle(ix, cx);
             }))
-            .child(div().w(px(3.)).h_full().when(focus, |d| d.bg(rgb(GREEN))))
+            .child(
+                div()
+                    .w(px(3.))
+                    .h_full()
+                    .when(focus, |d| d.bg(ui.paint(GREEN))),
+            )
             .child(
                 row()
                     .flex_1()
@@ -1010,8 +1040,8 @@ impl Desk {
                         row()
                             .flex_1()
                             .gap(px(12.))
-                            .child(check(selected))
-                            .child(header_label(h, if selected { GREEN } else { INK })),
+                            .child(ui.check(selected))
+                            .child(header_label(ui, h, if selected { GREEN } else { INK })),
                     )
                     .children(self.sources.iter().enumerate().map(|(side, slot)| {
                         let cell = slot
@@ -1031,10 +1061,10 @@ impl Desk {
                             .flex_1()
                             .gap(px(5.))
                             .when(affected, |r| {
-                                r.child(icon(i::CIRCLE_ALERT, 14.).text_color(rgb(AMBER)))
+                                r.child(ui.icon(i::CIRCLE_ALERT, 14.).text_color(ui.paint(AMBER)))
                             })
                             .child(
-                                text(
+                                ui.text(
                                     label.to_owned(),
                                     14.,
                                     if affected {
@@ -1049,7 +1079,7 @@ impl Desk {
                             )
                     })),
             )
-            .tooltip(tip(format!("第 {} 列  ·  {}", ix + 1, compact(h, 200))))
+            .tooltip(ui.tip(format!("第 {} 列  ·  {}", ix + 1, compact(h, 200))))
     }
 }
 

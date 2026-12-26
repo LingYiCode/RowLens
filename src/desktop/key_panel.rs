@@ -1,6 +1,6 @@
 //! The ordered key list has one tab stop, independent of the column filter.
 use super::{Desk, icons as i, style::*};
-use gpui::{Context, Div, ScrollStrategy, Window, div, prelude::*, px, rgb, uniform_list};
+use gpui::{Context, Div, ScrollStrategy, Window, div, prelude::*, px, uniform_list};
 
 impl Desk {
     pub(super) fn scroll_order(&self) {
@@ -30,6 +30,7 @@ impl Desk {
     }
 
     pub(super) fn key_panel(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let ui = self.theme;
         let count = self.order.indices().len();
         col()
             .id("key-order-panel")
@@ -38,35 +39,33 @@ impl Desk {
             .w(px(if self.compact { 232. } else { 284. }))
             .overflow_hidden()
             .border_1()
-            .border_color(rgb(if self.order_active { GREEN } else { LINE }))
+            .border_color(ui.paint(if self.order_active { GREEN } else { LINE }))
             .rounded(px(11.))
-            .bg(rgb(PAPER))
+            .bg(ui.paint(PAPER))
             .when(count > 0, |d| d.track_focus(&self.order_focus).tab_index(0))
             .child(
                 row()
                     .flex_none()
                     .gap(px(7.))
-                    .bg(rgb(0xeff3f1))
+                    .bg(ui.paint(HEADER))
+                    .rounded_t(px(10.))
                     .h(px(36.))
                     .pl(px(15.))
                     .pr(px(8.))
-                    .child(icon(i::KEY_ROUND, 15.).text_color(rgb(GREEN)))
-                    .child(text(format!("匹配顺序  ·  {count}"), 13., TEXT))
+                    .child(ui.icon(i::KEY_ROUND, 15.).text_color(ui.paint(GREEN)))
+                    .child(ui.text(format!("匹配顺序  ·  {count}"), 13., TEXT))
                     .child(div().flex_1())
                     .when(count > 0, |r| {
-                        r.child(
-                            ghost("clear-keys")
-                                .h(px(26.))
-                                .child("清空")
-                                .on_click(cx.listener(|app, _, w, cx| {
-                                    if app.job.is_none() {
-                                        app.order.reset(app.headers().len());
-                                        app.update_checks();
-                                        app.focus.focus(w, cx);
-                                        cx.notify();
-                                    }
-                                })),
-                        )
+                        r.child(ui.ghost("clear-keys").h(px(26.)).child("清空").on_click(
+                            cx.listener(|app, _, w, cx| {
+                                if app.job.is_none() {
+                                    app.order.reset(app.headers().len());
+                                    app.update_checks();
+                                    app.focus.focus(w, cx);
+                                    cx.notify();
+                                }
+                            }),
+                        ))
                     }),
             )
             .when(count == 0, |panel| {
@@ -76,8 +75,8 @@ impl Desk {
                         .items_center()
                         .justify_center()
                         .gap(px(4.))
-                        .child(title("还没有匹配列", 14.))
-                        .child(text("在左侧勾选一列或多列", 13., MUTED)),
+                        .child(ui.title("还没有匹配列", 14.))
+                        .child(ui.text("在左侧勾选一列或多列", 13., MUTED)),
                 )
             })
             .when(count > 0, |panel| {
@@ -91,7 +90,7 @@ impl Desk {
                             }),
                         )
                         .track_scroll(&self.order_scroll)
-                        .with_decoration(super::scroll::Scrollbar::new(&self.order_scroll, cx))
+                        .with_decoration(super::scroll::Scrollbar::new(ui, &self.order_scroll, cx))
                         .flex_1()
                         .min_h_0()
                         .w_full(),
@@ -101,9 +100,9 @@ impl Desk {
                             .h(px(34.))
                             .flex_none()
                             .border_t_1()
-                            .border_color(rgb(FAINT))
+                            .border_color(ui.paint(FAINT))
                             .px(px(15.))
-                            .child(text(
+                            .child(ui.text(
                                 if count == 1 {
                                     "可继续勾选，组合多列匹配"
                                 } else {
@@ -117,6 +116,7 @@ impl Desk {
     }
 
     fn key_row(&self, position: usize, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let ui = self.theme;
         let index = self.order.indices()[position];
         let name = &self.headers()[index];
         let focus = self.order_active && self.order.cursor == position;
@@ -126,17 +126,22 @@ impl Desk {
             .h(px(if self.compact { 36. } else { 43. }))
             .pr(px(12.))
             .border_b_1()
-            .border_color(rgb(FAINT))
+            .border_color(ui.paint(FAINT))
             .cursor_pointer()
-            .bg(rgb(if focus { MINT } else { PAPER }))
-            .hover(|s| s.bg(rgb(0xeff9f4)))
+            .bg(ui.paint(if focus { MINT } else { PAPER }))
+            .hover(|s| s.bg(ui.paint(SELECTED)))
             .on_click(cx.listener(move |app, _, w, cx| {
                 app.order_focus.focus(w, cx);
                 app.order.cursor = position;
                 app.reveal_column(index);
                 cx.notify();
             }))
-            .child(div().w(px(3.)).h_full().when(focus, |d| d.bg(rgb(GREEN))))
+            .child(
+                div()
+                    .w(px(3.))
+                    .h_full()
+                    .when(focus, |d| d.bg(ui.paint(GREEN))),
+            )
             .child(
                 row()
                     .flex_1()
@@ -144,13 +149,13 @@ impl Desk {
                     .pl(px(11.))
                     .pr(px(5.))
                     .child(
-                        text((position + 1).to_string(), 12., GREEN)
+                        ui.text((position + 1).to_string(), 12., GREEN)
                             .flex_none()
                             .rounded(px(5.))
                             .px(px(6.))
-                            .bg(rgb(MINT)),
+                            .bg(ui.paint(MINT)),
                     )
-                    .child(super::setup::header_label(name, INK)),
+                    .child(super::setup::header_label(ui, name, INK)),
             )
             .children(
                 [
@@ -165,7 +170,7 @@ impl Desk {
                 ]
                 .into_iter()
                 .map(|(id, glyph, label, enabled)| {
-                    symbol((id, index), glyph, label)
+                    ui.symbol((id, index), glyph, label)
                         .size(px(26.))
                         .tab_stop(false)
                         .when(id == "remove-key", |b| b.ml(px(5.)))
@@ -183,11 +188,7 @@ impl Desk {
                         }))
                 }),
             )
-            .tooltip(tip(format!(
-                "第 {} 列  ·  {}",
-                index + 1,
-                compact(name, 200)
-            )))
+            .tooltip(ui.tip(format!("第 {} 列  ·  {}", index + 1, compact(name, 200))))
     }
 
     fn show_issue(&mut self, side: usize, sample: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -214,6 +215,7 @@ impl Desk {
     }
 
     pub(super) fn sample_status(&self, cx: &mut Context<Self>) -> Div {
+        let ui = self.theme;
         let status = row().flex_1().gap(px(8.));
         let hint = if self.job.is_some() {
             "正在读取文件…"
@@ -227,10 +229,10 @@ impl Desk {
             ""
         };
         if let Some(error) = self.column_query.error {
-            return status.child(text(error, 13., RED));
+            return status.child(ui.text(error, 13., RED));
         }
         if !hint.is_empty() {
-            return status.child(text(hint, 13., MUTED));
+            return status.child(ui.text(hint, 13., MUTED));
         }
         let [a, b] = self.checks;
         let sample_counts = format!("原表 {} 条、新表 {} 条", a.rows, b.rows);
@@ -247,11 +249,11 @@ impl Desk {
                 format!("样本检查  ·  {sample_counts}，未发现重复或空键")
             };
             return status
-                .child(icon(i::FILE_SEARCH, 16.).text_color(rgb(MUTED)))
-                .child(text(message, 13., MUTED).truncate());
+                .child(ui.icon(i::FILE_SEARCH, 16.).text_color(ui.paint(MUTED)))
+                .child(ui.text(message, 13., MUTED).truncate());
         }
         status
-            .child(text("样本检查", 13., MUTED).flex_none())
+            .child(ui.text("样本检查", 13., MUTED).flex_none())
             .children(self.checks.iter().enumerate().filter_map(|(side, check)| {
                 let next = check.next_issue(self.preview_index)?;
                 let label = if side == 0 { "原表" } else { "新表" };
@@ -263,20 +265,20 @@ impl Desk {
                     issues.push(format!("{} 条空键", check.blank.count_ones()));
                 }
                 Some(
-                    clickable(("sample-warning", side))
+                    ui.clickable(("sample-warning", side))
                         .h(px(32.))
                         .rounded(px(7.))
                         .gap(px(5.))
                         .px(px(9.))
                         .text_size(px(13.))
                         .whitespace_nowrap()
-                        .bg(rgb(SAND))
-                        .text_color(rgb(AMBER))
-                        .hover(|d| d.bg(rgb(0xffebcb)))
-                        .child(icon(i::CIRCLE_ALERT, 15.).text_color(rgb(AMBER)))
+                        .bg(ui.paint(SAND))
+                        .text_color(ui.paint(AMBER))
+                        .hover(|d| d.bg(ui.paint(WARNING_HOVER)))
+                        .child(ui.icon(i::CIRCLE_ALERT, 15.).text_color(ui.paint(AMBER)))
                         .child(format!("{label} {}", issues.join(" · ")))
-                        .child(icon(i::CHEVRON_RIGHT, 13.).text_color(rgb(AMBER)))
-                        .tooltip(tip(format!(
+                        .child(ui.icon(i::CHEVRON_RIGHT, 13.).text_color(ui.paint(AMBER)))
+                        .tooltip(ui.tip(format!(
                             "仅检查{sample_counts}。查看{label}第 {} 条样本",
                             next + 1
                         )))

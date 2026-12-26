@@ -41,6 +41,21 @@ function compactPng(source) {
 }
 
 const assets = new URL("../assets/desktop/", import.meta.url);
+// Keep the two document illustrations identical in shape across themes.
+// Only the paper, ruling and accent inks change in the dark variants.
+for (const [name, colors] of Object.entries({
+  before: { "#eff1ff": "#30395e", "#5361a7": "#b7c3ff", "#d7e0ff": "#384772", "#abbbec": "#7889bc" },
+  after: { "#e4f4ed": "#1d443b", "#106c5b": "#70d8b7", "#c5efdf": "#275c4e", "#91d6bc": "#579483" },
+})) {
+  const source = await readFile(new URL(name + ".svg", assets), "utf8");
+  const dark = source
+    .replace('stop-color="#fff"', 'stop-color="#212d31"')
+    .replace('stroke="#fff"', 'stroke="#16242a"')
+    .replace('stroke="white"', 'stroke="#a3b5bd"')
+    .replace(/#[a-f0-9]{6}/g, hex => colors[hex] ?? hex);
+  await writeFile(new URL(name + "-dark.svg", assets), dark);
+}
+
 const svg = await readFile(new URL("rowlens.svg", assets), "utf8");
 const browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : { channel: "chrome" });
 const sizes = [16, 20, 24, 28, 32, 40, 48, 64, 96, 128, 256];

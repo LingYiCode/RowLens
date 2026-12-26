@@ -7,11 +7,13 @@ mod key_model;
 mod key_panel;
 mod lookup;
 mod menu;
+mod preferences;
 mod review;
 mod scroll;
 mod setup;
 mod smoke;
 mod style;
+mod theme;
 mod work;
 
 use std::{
@@ -24,11 +26,12 @@ use std::{
 use gpui::{
     Animation, AnimationExt, App, Bounds, Context, Div, ExternalPaths, FocusHandle, FontWeight,
     KeyDownEvent, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
-    div, ease_out_quint, img, prelude::*, px, rgb, size,
+    div, ease_out_quint, img, prelude::*, px, size,
 };
 use tempfile::TempDir;
 
 use self::{dialogs::Dialog, icons as i, review::Review, setup::Source, style::*, work::Job};
+use preferences::Preferences;
 
 const START_WIDTH: f32 = 1240.;
 const START_HEIGHT: f32 = 800.;
@@ -36,9 +39,11 @@ const MIN_WIDTH: f32 = 840.;
 const MIN_HEIGHT: f32 = 570.;
 
 pub fn run() -> anyhow::Result<()> {
-    let is_smoke = std::env::args_os()
-        .nth(1)
-        .is_some_and(|s| s == "--smoke-test");
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let is_smoke = args.first().is_some_and(|s| s == "--smoke-test");
+    let demo = args.len() == 1 && args[0] == "--demo";
+    // Read at most one small local settings file before creating the window.
+    let preferences = Preferences::load(demo || is_smoke);
     let completion = Rc::new(Cell::new(false));
     let status = completion.clone();
     let problem = Rc::new(RefCell::new(None));
@@ -47,6 +52,15 @@ pub fn run() -> anyhow::Result<()> {
         .with_assets(Art)
         .run(move |cx: &mut App| {
             menu::install(cx);
+            cx.set_window_appearance(preferences.values.get().appearance.window_override());
+            let on_exit = preferences.clone();
+            cx.on_app_quit(move |cx| {
+                let save = on_exit.save(cx);
+                async move {
+                    let _ = save.await;
+                }
+            })
+            .detach();
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit()
@@ -81,13 +95,11 @@ pub fn run() -> anyhow::Result<()> {
                 },
                 move |window, cx| {
                     cx.new(move |cx| {
-                        let mut desk = Desk::new(window, cx);
-                        let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+                        let mut desk = Desk::new(preferences, window, cx);
                         if is_smoke {
                             desk.smoke = Some((0, status));
-                            desk.settings.reduce_motion = true;
                         }
-                        if is_smoke || (args.len() == 1 && args[0] == "--demo") {
+                        if is_smoke || demo {
                             desk.open_sample(!is_smoke, cx);
                         } else if !args.is_empty() {
                             desk.place_files(0, args.into_iter().map(PathBuf::from).collect(), cx);
@@ -130,11 +142,13 @@ struct Notice {
 }
 
 struct Desk {
+    theme: Theme,
+    preferences: Rc<Preferences>,
     focus: FocusHandle,
     modal_focus: FocusHandle,
     query: lookup::Query,
     smoke: Option<(u8, Rc<Cell<bool>>)>,
-    font: Option<&'static str>,
+    font: gpui::Font,
     // Keep the worker ahead of any borrowed temporary directory at drop.
     job: Option<Job>,
     pending_navigation: Option<work::Navigation>,
@@ -164,11 +178,24 @@ struct Desk {
 }
 
 impl Desk {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(preferences: Rc<Preferences>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_window_appearance(window, |view, w, cx| {
+            let theme = view
+                .preferences
+                .values
+                .get()
+                .appearance
+                .resolve(w.appearance());
+            if theme != view.theme {
+                view.theme = theme;
+                cx.notify();
+            }
+        })
+        .detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let font_names = cx.text_system().all_font_names();
-        let font = [
+        let cjk = [
             "Microsoft YaHei UI",
             "PingFang SC",
             "Noto Sans CJK SC",
@@ -178,7 +205,24 @@ impl Desk {
         ]
         .into_iter()
         .find(|name| font_names.iter().any(|f| f == name));
+        // PingFang SC uses proportional digits. On macOS use the system
+        // face for tabular figures and keep the preferred CJK fallback.
+        let mut font = if cfg!(target_os = "macos") {
+            gpui::Font {
+                fallbacks: cjk.map(|name| gpui::FontFallbacks::from_fonts(vec![name.into()])),
+                ..Default::default()
+            }
+        } else {
+            gpui::font(cjk.unwrap_or(".SystemUIFont"))
+        };
+        font.features = gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]));
         Self {
+            theme: preferences
+                .values
+                .get()
+                .appearance
+                .resolve(window.appearance()),
+            preferences,
             focus,
             modal_focus: cx.focus_handle(),
             query: lookup::Query::new(cx.focus_handle()),
@@ -214,6 +258,18 @@ impl Desk {
             transition: None,
             scroll_drag: None,
         }
+    }
+
+    fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        if self.preferences.values.get().appearance == appearance {
+            return;
+        }
+        self.preferences.update(|p| p.appearance = appearance);
+        // GPUI can override the native title bar on macOS. Clearing the
+        // override resumes system changes even after a manual selection.
+        cx.set_window_appearance(appearance.window_override());
+        self.theme = appearance.resolve(cx.window_appearance());
+        cx.notify();
     }
 
     fn begin_transition(&mut self) {
@@ -293,6 +349,8 @@ impl Desk {
             if key == "escape" {
                 self.cancel(cx);
             }
+        } else if cmd && key == "," {
+            self.open_preferences(window, cx);
         } else if self.review.is_some()
             && (cmd && stroke.modifiers.shift && key == "f"
                 || self.field_query.focus.is_focused(window)
@@ -311,8 +369,6 @@ impl Desk {
             self.show_dialog(Dialog::Shortcuts, window, cx);
         } else if cmd && key == "n" {
             self.reset(cx);
-        } else if cmd && key == "," {
-            self.show_dialog(Dialog::Preferences, window, cx);
         } else if self.review.is_some() {
             self.review_key(key, cmd, window, cx);
         } else {
@@ -321,6 +377,7 @@ impl Desk {
     }
 
     fn top_bar(&self, cx: &mut Context<Self>) -> Div {
+        let ui = self.theme;
         let reviewing = self.review.is_some();
         let controls = !self.job.as_ref().is_some_and(Job::show_progress);
         let title = if reviewing {
@@ -333,36 +390,39 @@ impl Desk {
             .flex_none()
             .px(px(24.))
             .gap(px(10.))
-            .bg(rgb(PAPER))
+            .bg(ui.paint(PAPER))
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(ui.paint(LINE))
             .child(img("rowlens.svg").size(px(32.)))
-            .child(text("行鉴", 18., INK).font_weight(FontWeight::BOLD))
-            .child(text("RowLens", 15., TEXT).font_weight(FontWeight::SEMIBOLD))
-            .child(rule().mx(px(6.)))
-            .child(text(title, 14., MUTED))
+            .child(ui.text("行鉴", 18., INK).font_weight(FontWeight::BOLD))
+            .child(
+                ui.text("RowLens", 15., TEXT)
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(ui.rule().mx(px(6.)))
+            .child(ui.text(title, 14., MUTED))
             .child(div().flex_1())
             .when(controls && reviewing, |bar| {
                 bar.child(
-                    ghost("edit")
-                        .child(icon(i::ARROW_LEFT, 16.))
+                    ui.ghost("edit")
+                        .child(ui.icon(i::ARROW_LEFT, 16.))
                         .child("调整对账")
                         .on_click(cx.listener(|view, _, window, cx| view.edit(window, cx))),
                 )
                 .child(
-                    ghost("reset")
-                        .child(icon(i::PLUS, 16.))
+                    ui.ghost("reset")
+                        .child(ui.icon(i::PLUS, 16.))
                         .child("新建")
                         .on_click(cx.listener(|view, _, _, cx| view.reset(cx))),
                 )
-                .child(rule())
+                .child(ui.rule())
             })
             .when(controls, |bar| {
                 bar.child(
-                    ghost("shortcuts")
-                        .child(icon(i::KEYBOARD, 17.))
+                    ui.ghost("shortcuts")
+                        .child(ui.icon(i::KEYBOARD, 17.))
                         .when(!self.compact || !reviewing, |b| b.child("快捷键"))
-                        .tooltip(tip("快捷键   F1"))
+                        .tooltip(ui.tip("快捷键   F1"))
                         .on_click(
                             cx.listener(|view, _, w, cx| {
                                 view.show_dialog(Dialog::Shortcuts, w, cx)
@@ -370,20 +430,18 @@ impl Desk {
                         ),
                 )
                 .child(
-                    symbol("preferences", i::SLIDERS_HORIZONTAL, "偏好设置").on_click(
-                        cx.listener(|view, _, w, cx| view.show_dialog(Dialog::Preferences, w, cx)),
-                    ),
+                    ui.symbol("preferences", i::SLIDERS_HORIZONTAL, "偏好设置")
+                        .on_click(cx.listener(|view, _, w, cx| view.open_preferences(w, cx))),
                 )
             })
             .when_some(self.review.as_ref().filter(|_| controls), |bar, r| {
                 let can_export = r.comparison.summary.total_differences() > 0;
                 bar.child(
-                    primary("export", can_export)
-                        .child(icon(i::DOWNLOAD, 16.).text_color(rgb(if can_export {
-                            PAPER
-                        } else {
-                            MUTED
-                        })))
+                    ui.primary("export", can_export)
+                        .child(
+                            ui.icon(i::DOWNLOAD, 16.)
+                                .text_color(ui.paint(if can_export { ON_GREEN } else { MUTED })),
+                        )
                         .child("导出结果")
                         .when(can_export, |b| {
                             b.on_click(cx.listener(|view, _, w, cx| view.open_export(w, cx)))
@@ -393,31 +451,32 @@ impl Desk {
     }
 
     fn toast(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let ui = self.theme;
         let notice = self.notice.as_ref()?;
         let inner = row()
             .h(px(48.))
             .px(px(15.))
             .gap(px(11.))
-            .bg(rgb(INK))
-            .text_color(rgb(PAPER))
+            .bg(ui.paint(TIP))
+            .text_color(ui.paint(ON_TIP))
             .rounded(px(10.))
             .shadow_md()
             .occlude()
-            .child(icon(notice.glyph, 18.).text_color(rgb(0x8be4bf)))
-            .child(text(compact(&notice.message, 45), 13., PAPER))
+            .child(ui.icon(notice.glyph, 18.).text_color(ui.paint(TIP_LINK)))
+            .child(ui.text(compact(&notice.message, 45), 13., ON_TIP))
             .when_some(notice.file.clone(), |d, path| {
                 d.child(
-                    clickable("reveal")
-                        .text_color(rgb(0x98edcb))
+                    ui.clickable("reveal")
+                        .text_color(ui.paint(TIP_LINK))
                         .text_size(px(13.))
                         .child("显示文件")
                         .on_click(move |_, _, cx| cx.reveal_path(&path)),
                 )
             })
             .child(
-                clickable("dismiss-toast")
+                ui.clickable("dismiss-toast")
                     .p(px(3.))
-                    .child(icon(i::X, 14.).text_color(rgb(PAPER)))
+                    .child(ui.icon(i::X, 14.).text_color(ui.paint(ON_TIP)))
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.notice = None;
                         cx.notify();
@@ -449,6 +508,14 @@ impl Desk {
 
 impl Render for Desk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settings.reduce_motion = self.smoke.is_some()
+            || self
+                .preferences
+                .values
+                .get()
+                .reduce_motion
+                .unwrap_or_else(|| cx.reduce_motion());
+        let ui = self.theme;
         let viewport = window.viewport_size();
         let compact_header = viewport.width < px(1020.) || viewport.height < px(705.);
         if self.compact != compact_header
@@ -510,10 +577,10 @@ impl Render for Desk {
             .size_full()
             .overflow_hidden()
             .track_focus(&self.focus)
-            .bg(rgb(CANVAS))
-            .text_color(rgb(INK))
+            .bg(ui.paint(CANVAS))
+            .text_color(ui.paint(INK))
             .text_size(px(14.))
-            .when_some(self.font, |root, font| root.font_family(font))
+            .font(self.font.clone())
             .capture_any_mouse_down(cx.listener(|view, _, _, _| {
                 view.from_keyboard = false;
                 view.scroll_drag = None;

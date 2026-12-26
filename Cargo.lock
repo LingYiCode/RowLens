@@ -4382,6 +4382,7 @@ dependencies = [
  "anyhow",
  "clap",
  "ctrlc",
+ "dirs",
  "embed-resource",
  "gpui",
  "gpui_platform",

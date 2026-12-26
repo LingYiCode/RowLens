@@ -6,7 +6,7 @@ use super::{Desk, icons as i, review::Review, style::*, work::Navigation};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Div, ElementInputHandler, EntityInputHandler,
     FocusHandle, MouseButton, Pixels, Point, ShapedLine, TextAlign, TextRun, UTF16Selection,
-    Window, canvas, fill, point, prelude::*, px, rgb,
+    Window, canvas, fill, point, prelude::*, px,
 };
 
 const INPUT_LIMIT: usize = 8192;
@@ -178,7 +178,14 @@ impl Query {
         }
     }
 
-    fn paint(&mut self, bounds: Bounds<Pixels>, placeholder: &str, w: &mut Window, cx: &mut App) {
+    fn paint(
+        &mut self,
+        ui: Theme,
+        bounds: Bounds<Pixels>,
+        placeholder: &str,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
         let style = w.text_style();
         let blank = self.value.is_empty();
         let display = if blank {
@@ -189,7 +196,7 @@ impl Query {
         let run = TextRun {
             len: display.len(),
             font: style.font(),
-            color: rgb(if blank { MUTED } else { INK }).into(),
+            color: ui.paint(if blank { MUTED } else { INK }).into(),
             background_color: None,
             underline: None,
             strikethrough: None,
@@ -209,7 +216,11 @@ impl Query {
                 Bounds::from_corners(point(left, bounds.top()), point(right, bounds.bottom()));
             w.paint_quad(fill(
                 rect,
-                rgb(if sel.is_empty() { GREEN } else { 0xc3e9dc }),
+                ui.paint(if sel.is_empty() {
+                    GREEN
+                } else {
+                    TEXT_SELECTION
+                }),
             ));
             if let Some(mark) = &self.marked {
                 w.paint_quad(fill(
@@ -217,7 +228,7 @@ impl Query {
                         point(x(mark.start), bounds.bottom() - px(1.)),
                         point(x(mark.end), bounds.bottom()),
                     ),
-                    rgb(GREEN),
+                    ui.paint(GREEN),
                 ));
             }
         }
@@ -442,6 +453,7 @@ impl Desk {
         invalid: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
+        let ui = self.theme;
         let column = slot == Editor::Columns;
         let entity = cx.entity();
         let input = canvas(
@@ -450,7 +462,7 @@ impl Desk {
                 let focus = entity.read(cx).editor(slot).focus.clone();
                 w.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
                 entity.update(cx, |app, cx| {
-                    app.editor_mut(slot).paint(bounds, &placeholder, w, cx)
+                    app.editor_mut(slot).paint(ui, bounds, &placeholder, w, cx)
                 });
             },
         )
@@ -465,11 +477,11 @@ impl Desk {
             .track_focus(&self.editor(slot).focus)
             .tab_index(0)
             .h(px(34.))
-            .bg(rgb(PAPER))
+            .bg(ui.paint(PAPER))
             .border_1()
-            .border_color(rgb(if invalid { RED } else { CONTROL }))
+            .border_color(ui.paint(if invalid { RED } else { CONTROL }))
             .rounded(px(8.))
-            .focus(move |s| s.border_color(rgb(if invalid { RED } else { GREEN })))
+            .focus(move |s| s.border_color(ui.paint(if invalid { RED } else { GREEN })))
             .cursor(CursorStyle::IBeam)
             .px(px(11.))
             .gap(px(8.))
@@ -502,17 +514,17 @@ impl Desk {
                     }
                 }),
             )
-            .child(icon(glyph, 16.).text_color(rgb(MUTED)))
+            .child(ui.icon(glyph, 16.).text_color(ui.paint(MUTED)))
             .child(row().flex_1().overflow_hidden().child(input))
             .when(
                 slot == Editor::Fields && (!self.field_query.value.is_empty() || invalid),
                 |d| {
                     d.child(
-                        ghost("fields-clear")
+                        ui.ghost("fields-clear")
                             .h(px(26.))
                             .px(px(4.))
                             .child("清空")
-                            .tooltip(tip("清空输入，继续筛选字段"))
+                            .tooltip(ui.tip("清空输入，继续筛选字段"))
                             .on_click(cx.listener(|app, _, w, cx| {
                                 cx.stop_propagation();
                                 app.field_query = Query::new(app.field_query.focus.clone());
@@ -526,7 +538,7 @@ impl Desk {
             )
             .when(column, |d| {
                 if self.column_query.value.is_empty() && !invalid {
-                    d.child(text(
+                    d.child(ui.text(
                         if cfg!(target_os = "macos") {
                             "⌘ F"
                         } else {
@@ -537,7 +549,7 @@ impl Desk {
                     ))
                 } else {
                     d.child(
-                        symbol("clear-column-filter", i::X, "清除搜索  Esc")
+                        ui.symbol("clear-column-filter", i::X, "清除搜索  Esc")
                             .size(px(26.))
                             .on_click(cx.listener(|app, _, w, cx| {
                                 cx.stop_propagation();
@@ -549,6 +561,7 @@ impl Desk {
     }
 
     pub(super) fn lookup_bar(&self, r: &Review, mode: Mode, cx: &mut Context<Self>) -> Div {
+        let ui = self.theme;
         let count = r.comparison.summary.count(r.kind);
         let key = mode == Mode::Key;
         let searching = self.searching();
@@ -615,19 +628,21 @@ impl Desk {
             .h(px(if self.compact { 46. } else { 50. }))
             .px(px(8.))
             .gap(px(if self.compact { 6. } else { 9. }))
-            .bg(rgb(PAPER))
+            .bg(ui.paint(PAPER))
             .rounded(px(11.))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(ui.paint(LINE))
             .child(
                 row().flex_none().gap(px(2.)).children(
                     [(Mode::Key, "匹配键"), (Mode::Ordinal, "列表序号")]
                         .into_iter()
                         .enumerate()
                         .map(|(index, (action, label))| {
-                            ghost(("lookup-mode", index))
+                            ui.ghost(("lookup-mode", index))
                                 .child(label)
-                                .when(action == mode, |d| d.bg(rgb(MINT)).text_color(rgb(GREEN)))
+                                .when(action == mode, |d| {
+                                    d.bg(ui.paint(MINT)).text_color(ui.paint(GREEN))
+                                })
                                 .on_click(
                                     cx.listener(move |app, _, w, cx| {
                                         app.open_lookup(action, w, cx)
@@ -645,7 +660,7 @@ impl Desk {
                     cx,
                 )
                 .flex_1()
-                .tooltip(tip(detail)),
+                .tooltip(ui.tip(detail)),
             )
             .child(
                 row()
@@ -654,7 +669,7 @@ impl Desk {
                     .justify_end()
                     .gap(px(6.))
                     .child(
-                        text(
+                        ui.text(
                             hint.clone(),
                             if hint.len() > 18 && found { 12. } else { 13. },
                             if invalid.is_some() {
@@ -668,10 +683,10 @@ impl Desk {
                             },
                         )
                         .id("lookup-status")
-                        .tooltip(tip(hint))
+                        .tooltip(ui.tip(hint))
                         .truncate()
                         .when(found, |d| {
-                            d.bg(rgb(MINT)).px(px(8.)).py(px(2.)).rounded(px(5.))
+                            d.bg(ui.paint(MINT)).px(px(8.)).py(px(2.)).rounded(px(5.))
                         }),
                     )
                     .when(found, |bar| {
@@ -692,7 +707,7 @@ impl Desk {
                             ]
                             .into_iter()
                             .map(|(id, glyph, label, backwards)| {
-                                symbol(id, glyph, label)
+                                ui.symbol(id, glyph, label)
                                     .when(!enabled || !can_step, |s| {
                                         s.opacity(0.35).cursor_default()
                                     })
@@ -707,7 +722,7 @@ impl Desk {
                     })
                     .when(!found, |bar| {
                         bar.child(
-                            primary("lookup-go", enabled)
+                            ui.primary("lookup-go", enabled)
                                 .h(px(32.))
                                 .px(px(14.))
                                 .child(if key { "查找" } else { "跳转" })
@@ -720,9 +735,9 @@ impl Desk {
                         )
                     }),
             )
-            .child(rule())
+            .child(ui.rule())
             .child(
-                symbol("lookup-close", i::X, "关闭查找  Esc")
+                ui.symbol("lookup-close", i::X, "关闭查找  Esc")
                     .on_click(cx.listener(|app, _, w, cx| app.close_lookup(w, cx))),
             )
     }

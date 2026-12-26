@@ -74,7 +74,7 @@ pub(super) fn listen(root: Stateful<Div>, cx: &mut Context<Desk>) -> Stateful<Di
     .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
     .on_action(cx.listener(|this, _: &Preferences, window, cx| {
         if this.dialog.is_none() {
-            this.show_dialog(Dialog::Preferences, window, cx);
+            this.open_preferences(window, cx);
         }
     }))
     .on_action(cx.listener(|this, _: &Help, window, cx| {

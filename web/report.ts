@@ -5,6 +5,9 @@ import {
 } from "./model.ts";
 
 const paths = {
+  system: "M6 4h12q3 0 3 3v7q0 3-3 3H6q-3 0-3-3V7q0-3 3-3ZM12 17v4m-4 0h8",
+  light: "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5",
+  dark: "M20.6 15A9 9 0 0 1 9 3.4a9 9 0 1 0 11.6 11.6Z",
   search: "M17 17l5 5M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z",
   all: "M6 3h12q3 0 3 3v12q0 3-3 3H6q-3 0-3-3V6q0-3 3-3ZM3 9h18M3 15h18",
   lock: "M7 10h10q2 0 2 2v7q0 2-2 2H7q-2 0-2-2v-7q0-2 2-2ZM8 10V7a4 4 0 0 1 8 0v3M12 15v2",
@@ -61,6 +64,50 @@ const formatter = new Intl.NumberFormat("zh-CN");
 const num = formatter.format;
 const button = (id: string) => get<HTMLButtonElement>("#" + id);
 const mobile = window.matchMedia("(max-width: 840px)");
+const prefersDark = window.matchMedia("(prefers-color-scheme: dark)");
+const appearanceKey = "rowlens-appearance";
+type Appearance = "system" | "light" | "dark";
+
+function readAppearance(): Appearance {
+  try {
+    const stored = localStorage.getItem(appearanceKey);
+    if (stored === "light" || stored === "dark") return stored;
+  } catch { /* Local files may have no storage permission. */ }
+  return "system";
+}
+
+let appearance = readAppearance();
+
+function applyAppearance() {
+  const root = document.documentElement;
+  const theme = appearance === "system" ? (prefersDark.matches ? "dark" : "light") : appearance;
+  if (root.dataset.theme === theme) return;
+  if (root.dataset.theme) {
+    // Keep hover transitions from briefly mixing foreground and background palettes.
+    root.classList.add("changing-theme");
+    requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove("changing-theme")));
+  }
+  root.dataset.theme = theme;
+}
+
+function appearanceControl() {
+  const control = get<HTMLSelectElement>("#appearance");
+  const sync = () => {
+    control.value = appearance;
+    control.title = "报告外观 · " + control.selectedOptions[0]!.text;
+    get("#appearance-icon").replaceChildren(icon(appearance));
+  };
+  sync();
+  control.onchange = () => {
+    appearance = control.value as Appearance;
+    applyAppearance();
+    sync();
+    try {
+      if (appearance === "system") localStorage.removeItem(appearanceKey);
+      else localStorage.setItem(appearanceKey, appearance);
+    } catch { /* Keep this document's in-memory preference. */ }
+  };
+}
 
 function summaryText(row: Difference, report: Report, nonKey: number): HTMLElement {
   const summary = el("span", "preview");
@@ -444,7 +491,8 @@ function start(report: Report) {
 
   document.addEventListener("keydown", e => {
     if (composing || e.isComposing || e.keyCode === 229 || e.altKey || guide.open) return;
-    if (e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
+    if (e.target instanceof HTMLTextAreaElement ||
+        (e.target instanceof HTMLSelectElement && !e.ctrlKey && !e.metaKey)) return;
     if (e.metaKey || e.ctrlKey) {
       if (e.shiftKey && e.key.toLowerCase() === "f" && matches.length) {
         e.preventDefault();
@@ -535,17 +583,23 @@ function start(report: Report) {
 document.addEventListener("pointerdown", () => document.body.classList.add("pointer"), true);
 document.addEventListener("keydown", () => document.body.classList.remove("pointer"), true);
 
-document.querySelectorAll<HTMLElement>("[data-icon]").forEach(node => {
-  node.replaceWith(icon(node.dataset.icon as keyof typeof paths));
+// Set the palette before parsing the potentially large embedded data block.
+applyAppearance();
+prefersDark.addEventListener("change", applyAppearance);
+document.addEventListener("DOMContentLoaded", () => {
+  document.querySelectorAll<HTMLElement>("[data-icon]").forEach(node => {
+    node.replaceWith(icon(node.dataset.icon as keyof typeof paths));
+  });
+  appearanceControl();
+  try {
+    const data = get("#rowlens-data");
+    const report = parseReport(data.textContent ?? "");
+    data.remove();
+    start(report);
+  } catch {
+    get("main").hidden = true;
+    button("help").hidden = true;
+    get("#error").hidden = false;
+    text("#error", "此文件不包含可读取的对账数据。请在行鉴中重新导出 HTML 报告。");
+  }
 });
-try {
-  const data = get("#rowlens-data");
-  const report = parseReport(data.textContent ?? "");
-  data.remove();
-  start(report);
-} catch {
-  get("main").hidden = true;
-  button("help").hidden = true;
-  get("#error").hidden = false;
-  text("#error", "此文件不包含可读取的对账数据。请在行鉴中重新导出 HTML 报告。");
-}
