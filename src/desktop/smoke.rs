@@ -1,8 +1,40 @@
 //! Exercise the built-in CSV demo across real GPUI frames, including keyboard
 //! navigation, IME composition and superseded searches on each native OS.
 use super::{Desk, dialogs::Dialog, lookup::Mode};
-use gpui::{Context, EntityInputHandler, Window};
+use gpui::{Context, EntityInputHandler, FontWeight, Window, px};
 use reconcile::Kind;
+
+// Measure the field cell styles without logging the selected font or any data.
+// A proportional system font only changes the reported numbers.
+fn report_digit_widths(w: &Window, family: Option<&'static str>) {
+    let mut run = w.text_style().to_run(1);
+    if let Some(family) = family {
+        run.font.family = family.into();
+    }
+    for (label, weight) in [
+        ("normal", FontWeight::NORMAL),
+        ("medium", FontWeight::MEDIUM),
+    ] {
+        run.font.weight = weight;
+        let mut min = f32::INFINITY;
+        let mut max = 0_f32;
+        for digit in '0'..='9' {
+            let line = w.text_system().layout_line(
+                digit.to_string(),
+                px(14.),
+                std::slice::from_ref(&run),
+                None,
+            );
+            let width = f32::from(line.width);
+            min = min.min(width);
+            max = max.max(width);
+        }
+        eprintln!(
+            "Digit advances (14px {label}): {min:.3}..{max:.3}px, uniform={}",
+            max - min < 0.01
+        );
+    }
+}
 
 impl Desk {
     pub(super) fn smoke_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -14,6 +46,9 @@ impl Desk {
         };
         let current = *step;
         *step += 1;
+        if current == 0 {
+            report_digit_widths(w, self.font);
+        }
         if let Some(Dialog::Error(message)) = &self.dialog {
             eprintln!("{message}");
             cx.quit();

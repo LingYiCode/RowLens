@@ -106,8 +106,13 @@ def verify_binaries(binaries, snapshot_dir=None, cli_only=False):
             if bundle.exists():
                 subprocess.run(["codesign", "--verify", "--strict", bundle], check=True)
                 desktop = bundle / "Contents/MacOS/rowlens-desktop"
-            subprocess.run([desktop, "--smoke-test"],
-                           cwd=folder, check=True, timeout=90)
+            # Supply an explicit stderr handle to the console-less Windows GUI.
+            smoke = subprocess.run([desktop, "--smoke-test"],
+                                   cwd=folder, stderr=subprocess.PIPE, timeout=90)
+            for line in smoke.stderr.splitlines():
+                if smoke.returncode or line.startswith(b"Digit advances ("):
+                    print(line.decode("utf-8", errors="replace"), flush=True)
+            smoke.check_returncode()
             print("Native window smoke test passed.")
 
 
