@@ -1,0 +1,80 @@
+//! Native macOS menu commands and the standard window shortcuts on every OS.
+use gpui::{
+    App, Context, Div, KeyBinding, Menu, MenuItem, Stateful, SystemMenuType, actions, prelude::*,
+};
+
+use super::{Desk, dialogs::Dialog};
+
+actions!(
+    rowlens,
+    [
+        Quit,
+        Close,
+        Preferences,
+        Help,
+        Minimize,
+        Hide,
+        HideOthers,
+        ShowAll
+    ]
+);
+
+pub(super) fn install(cx: &mut App) {
+    let mac = cfg!(target_os = "macos");
+    cx.bind_keys([
+        KeyBinding::new(if mac { "cmd-w" } else { "ctrl-w" }, Close, None),
+        KeyBinding::new(if mac { "cmd-q" } else { "ctrl-q" }, Quit, None),
+    ]);
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    if !mac {
+        return;
+    }
+    cx.bind_keys([
+        KeyBinding::new("cmd-,", Preferences, None),
+        KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("cmd-h", Hide, None),
+        KeyBinding::new("cmd-alt-h", HideOthers, None),
+    ]);
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.set_menus([
+        Menu::new("RowLens").items([
+            MenuItem::action("设置…", Preferences),
+            MenuItem::separator(),
+            MenuItem::os_submenu("服务", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("隐藏行鉴", Hide),
+            MenuItem::action("隐藏其他应用", HideOthers),
+            MenuItem::action("全部显示", ShowAll),
+            MenuItem::separator(),
+            MenuItem::action("退出行鉴", Quit),
+        ]),
+        Menu::new("窗口").items([
+            MenuItem::action("最小化", Minimize),
+            MenuItem::action("关闭窗口", Close),
+        ]),
+        Menu::new("帮助").items([MenuItem::action("快捷键", Help)]),
+    ]);
+}
+
+pub(super) fn listen(root: Stateful<Div>, cx: &mut Context<Desk>) -> Stateful<Div> {
+    root.on_action(cx.listener(|this, _: &Close, window, cx| {
+        if this.dialog.is_some() {
+            this.dismiss(window, cx);
+        } else if !this.native_dialog {
+            window.remove_window();
+        }
+    }))
+    .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
+    .on_action(cx.listener(|this, _: &Preferences, window, cx| {
+        if this.dialog.is_none() {
+            this.show_dialog(Dialog::Preferences, window, cx);
+        }
+    }))
+    .on_action(cx.listener(|this, _: &Help, window, cx| {
+        if this.dialog.is_none() {
+            this.show_dialog(Dialog::Shortcuts, window, cx);
+        }
+    }))
+}

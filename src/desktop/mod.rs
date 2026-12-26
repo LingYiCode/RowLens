@@ -3,6 +3,7 @@
 mod dialogs;
 mod icons;
 mod lookup;
+mod menu;
 mod review;
 mod scroll;
 mod setup;
@@ -41,6 +42,7 @@ pub fn run() -> anyhow::Result<()> {
     gpui_platform::application()
         .with_assets(Art)
         .run(move |cx: &mut App| {
+            menu::install(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit()
@@ -196,8 +198,8 @@ impl Desk {
         }
     }
 
-    // This is called only after an actual GPUI frame. Both passes must render
-    // a visible row, including the page loaded on a background worker.
+    // Only advance after a real GPUI frame paints the selected row. Exercise
+    // the filtered index, keyboard navigation and lookup on the same fixture.
     fn smoke_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.job.is_some() {
             return;
@@ -217,19 +219,33 @@ impl Desk {
             return;
         }
         match *step {
-            0 if r.comparison.summary.total_differences() > 0 => {
+            0 if r.comparison.summary.total_differences() == 14 && r.rows.len() == 14 => {
                 *step = 1;
                 self.review_key("2", false, w, cx);
             }
-            1 if r.kind == Some(reconcile::Kind::Changed) && r.rows.len() > 1 => {
+            1 if r.kind == Some(reconcile::Kind::Changed) && r.rows.len() == 6 => {
                 *step = 2;
                 self.review_key("down", false, w, cx);
             }
             2 if r.selected == 1 && r.current().is_some_and(|d| !d.changed.is_empty()) => {
+                *step = 3;
+                self.search(vec!["SO-240118".into(), "01".into()], cx);
+            }
+            3 if r.selected == 3
+                && r.field_values(0) == [Some("SO-240118"), Some("SO-240118")]
+                && r.field_values(2) == [Some("折叠阅读灯"), Some("折叠阅读灯")] =>
+            {
                 complete.set(true);
                 cx.quit();
             }
-            _ => cx.quit(),
+            _ => {
+                eprintln!(
+                    "桌面自检未通过，步骤 {}，当前选择第 {} 条",
+                    step,
+                    r.selected + 1
+                );
+                cx.quit();
+            }
         }
     }
 
@@ -496,8 +512,7 @@ impl Render for Desk {
             self.transition = None;
             body
         };
-        col()
-            .id("rowlens")
+        menu::listen(col().id("rowlens"), cx)
             .relative()
             .size_full()
             .overflow_hidden()
