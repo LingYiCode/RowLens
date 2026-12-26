@@ -24,7 +24,7 @@ UTF-16 文件须选择正确的字节序，若有 BOM 则须与选择一致。GB
 
 列名相同会自动配对，列顺序可以不同。遇到改名或多余的列，按 `Ctrl+Shift+M` 打开「对比范围」。先核对分隔符，再处理未配对列。每列只能配对一次，同名列也可以拆开重配。
 
-用[原表示例](../tests/fixtures/column_scope_before.csv)和[新表示例](../tests/fixtures/column_scope_after.csv)试一次。
+请将[原表示例](../tests/fixtures/column_scope_before.csv)和[新表示例](../tests/fixtures/column_scope_after.csv)的原始文件分别下载为 `A.csv` 和 `B.csv`。为保留前导零，避免用电子表格软件重新保存。
 
 1. 勾选「订单号」「行号」作组合键。打开对比范围，将它们依次配对到「单号」「明细」，再将「金额」配到「实付」。
 2. 原表排除「更新时间」「历史标签」，新表排除「批次」。确认还保留 4 对字段，点击「应用范围」。样本取自各表第一条数据，两条样本可能属于不同订单。
@@ -41,6 +41,43 @@ UTF-16 文件须选择正确的字节序，若有 BOM 则须与选择一致。GB
 示例使用「订单号」和「明细编号」共同确定一条记录。若底部提示重复或空键，点击提示可定位相应样本。样本检查仅覆盖预览记录，点击「开始对账」才会核对全表。
 
 ![按原表和新表的样本选列，在右侧调整匹配顺序](images/setup.png)
+
+## 复用对账规则
+
+下个月收到同一来源的表格，可以沿用本月的键序、配对和排除项。以下操作使用上面的[两份订单样表](#确认对比范围)。
+
+1. 完成配对后，在选键页确认「订单号」排第 1、「行号」排第 2。若已进入结果页，点击「调整对账」。按 `Ctrl+Shift+S` 打开「保存规则」，另存为 `monthly.rowlens.json`。文件已存在时换一个名称。
+2. 新建对账，单独拖入这份规则。先看「查看明细」，按 `Ctrl+1` 核对完整键序，`Ctrl+2` 看配对，`Ctrl+3` 检查排除项。此处只显示规则中的列名。可按 `Ctrl+F` 搜索，`Esc` 清空搜索或返回规则。
+3. 在 A、B 两侧分别选择 `A.csv` 和 `B.csv`。如果已经选好表格，按 `Ctrl+Shift+L` 打开规则即可直接试读，普通 `.json` 规则也请从这里打开。
+
+![按月度规则试读，先看完整键序和排除项，再确认两份文件及前导零](images/rules.png)
+
+两侧首条订单分别为 `001` 和 `006`，行序不同不影响按键对账。若选反，点击「交换文件」。两边表头相同时尤其需要检查方向。点击「应用规则」，核对 4 对字段与样本，再开始对账，仍应看到 8 条差异。
+
+### 表头改变后怎么办
+
+将 `B.csv` 复制为 `B-April.csv`，用文本编辑器只把表头的「实付」改为「收款」。将这份副本放在 B 侧，载入同一规则，窗口会指出缺少和新增的列名。
+
+![新表少了实付、多了收款，点击 B 的更换可以只重选这一侧](images/rule-mismatch.png)
+
+- **选错文件**　点击 B 的「更换」，选择原来的 `B.csv`。两侧表头匹配后再应用。
+- **本期表头确实调整了**　取消载入。用本期文件重新核对读取格式，在「对比范围」里把「金额」配到「收款」，检查排除项和匹配键，再另存新规则。取消和试读失败都保留原先的设置。
+
+列的顺序允许变化，列名按解码后的原文逐一匹配，空格、大小写和前导零都有意义。重名列、增减列和改名都会阻止应用。开始对账时还会复核实际文件的表头，无法凭此确认其数据行与上次相同。请勿在对账过程中修改输入文件。
+
+### 规则里保存了什么
+
+规则文件是 UTF-8 JSON，格式版本为 1，含转义与排版在内最多 16 MiB。只在你主动保存时写入。它保留两侧完整列名（含已排除列）、编码、分隔符设置、配对、排除项和匹配键顺序。选择「自动识别」时，下次会重新判断分隔符。源文件路径、数据行、排序预算和临时目录不会写入。**列名本身可能含有敏感信息**，请在分享前检查。
+
+使用同一对样表，在命令行也能完成上述操作。请先确认目标规则文件不存在。Windows PowerShell 把 `./rowlens` 换成 `.\rowlens.exe`。
+
+```sh
+./rowlens rules save A.csv B.csv -k 订单号 -k 行号 --map 订单号 单号 --map 行号 明细 --map 金额 实付 --ignore-left 更新时间 --ignore-left 历史标签 --ignore-right 批次 --out monthly.rowlens.json
+./rowlens rules check A.csv B.csv --rules monthly.rowlens.json
+./rowlens compare A.csv B.csv --rules monthly.rowlens.json --json
+```
+
+`rules check` 只核对表头和规则，读取缓冲区可能预读部分数据。重复键、行宽错误或后续记录中的坏字符要等正式对账才能完整检查。使用 `--rules` 时，请省略手工匹配键、配对、排除、编码和分隔符参数。
 
 ## 审阅差异
 
@@ -91,6 +128,8 @@ UTF-16 文件须选择正确的字节序，若有 BOM 则须与选择一致。GB
 报告右上角可单独切换外观。浏览器拒绝本地存储时，手动选择仅本次有效。中文、表情符号和数字字宽依赖设备字体。Linux 可安装 Noto Sans CJK 和 Noto Color Emoji。缺字时，可通过 `U+` 编码核对差异。
 
 ## 图标与界面取舍
+
+[Wealthfolio 用户](https://github.com/wealthfolio/wealthfolio/issues/1643)反馈无法保存 CSV 配对模板，[Portfolio Performance 用户](https://github.com/portfolio-performance/portfolio/issues/1607)提到反复导入需要重选格式。参考 [OpenRefine 的可复用操作](https://openrefine.org/docs/manual/running)和 [Actual Budget 的列名预览](https://actualbudget.org/docs/transactions/importing/)，行鉴将规则保存到用户选择的文件，并在应用前提供只读明细，便于检查排除项和文件方向。
 
 **读取格式。** [Rainbow CSV 用户](https://github.com/mechatroner/vscode_rainbow_csv/issues/127)反馈 GBK 文件被当成 UTF-8，[WinMerge 用户](https://github.com/WinMerge/winmerge/issues/3602)希望窗口能解释编码问题。参考 [LibreOffice 的文本导入](https://help.libreoffice.org/latest/en-US/text/shared/00/00000208.html)，行鉴把编码和分隔符放在一起，每份文件单独调整。文件卡片保留当前选择，重试先展示新样本。对账比较解码后的文本，仅编码变化不会计成字段修改。
 

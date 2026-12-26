@@ -35,6 +35,12 @@ Windows 版未做代码签名，macOS 版采用临时签名，未经 Apple 公�
 
 **外观与快捷键。** 按 `Ctrl+,` 调整外观与动效。桌面端默认跟随系统，[只在本机保存这两项偏好](docs/quickstart.md#外观与动效)。报告可单独切换浅色和深色。用 `Ctrl+Enter` 开始对账、`1–5` 筛选、`↑ ↓` 切换记录、`Ctrl+E` 导出。macOS 用 `⌘` 替代 `Ctrl`。处理期间按 `Esc` 可取消。
 
+## 复用对账规则
+
+如果每月核对同一类报表，选好匹配键后按 `Ctrl+Shift+S`，另存为 `monthly.rowlens.json`。下次在新建页按 `Ctrl+Shift+L` 或单独拖入规则，再选择两份新表。已选好表时，行鉴会直接按规则试读。
+
+点击 **查看明细** 核对键序、配对和排除项，确认 A/B 方向后再应用。列序可以变，新增、缺失、改名或重复的列需要[先复核](docs/design.md#复用对账规则)。规则保留两侧完整列名、读取格式和匹配设置，不保存文件路径或数据行。分享前请检查表头有无敏感信息。
+
 ## 命令行
 
 在解压目录运行。Windows PowerShell 将 `./rowlens` 写成 `.\rowlens.exe`。
@@ -51,7 +57,19 @@ Windows 版未做代码签名，macOS 版采用临时签名，未经 Apple 公�
 
 成功返回 0，启用 `--fail-on-diff` 且发现差异时返回 1，参数或数据错误返回 2，用户中断返回 130。内置示例包含 13 条相同、6 条修改、3 条新增、2 条删除和 3 条待确认源记录。
 
-## 对账规则与资源
+### 保存、检查和使用规则
+
+假设两侧列名相同，按订单号和明细编号核对。将三个命令依次运行，后两步可以换成下一期的文件。
+
+```sh
+./rowlens rules save before.csv after.csv -k 订单号 -k 明细编号 --out monthly.rowlens.json
+./rowlens rules check before.csv after.csv --rules monthly.rowlens.json
+./rowlens compare before.csv after.csv --rules monthly.rowlens.json --json
+```
+
+`rules save` 也接受手动编码、分隔符、配对与排除参数。保存和检查只核对表头与规则，可能预读少量数据，不验证数据行。正式对账重新核对表头后逐行处理。`--rules` 不能与手动匹配键、列设置或读取格式混用。规则文件采用 JSON v1，最大 16 MiB，保存时不会覆盖已有文件。
+
+## 对账与资源限制
 
 在 [17.50 GB、7,600 万条合成订单对照实验](docs/performance.md)中，Windows x64 命令行从 v0.2.0 到[新存储实现 0b14afe](https://github.com/LingYiCode/RowLens/commit/0b14afe5cc414057388c5172a836c2a41fd0a954)，三轮耗时中位数从 122.76 秒降至 57.23 秒，临时文件峰值采样中位数从 23.08 GB 降至 1.95 GB。两份样本各自有序，含大量重复文本。乱序、难压缩或差异多的文件可能需要更多时间和空间。
 
