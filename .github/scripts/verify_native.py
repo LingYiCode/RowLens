@@ -76,16 +76,20 @@ def verify_exports(folder, title, summary, keys, column_scope=None):
     return report["rows"]
 
 
+SCOPE_OPTIONS = (
+    "-k", "订单号", "-k", "行号",
+    "--map", "订单号", "单号", "--map", "行号", "明细", "--map", "金额", "实付",
+    "--ignore-left", "更新时间", "--ignore-left", "历史标签", "--ignore-right", "批次",
+)
+
+
 def verify_column_scope(folder, run):
     expected = json.loads((FIXTURES / "column_scope_expected.json").read_bytes())
     scope = expected["column_scope"]
     inputs = ("column_scope_before.csv", "column_scope_after.csv")
     for name in inputs:
         shutil.copyfile(FIXTURES / name, folder / name)
-    output = run("compare", *inputs, "-k", "订单号", "-k", "行号", "--json",
-                 "--map", "订单号", "单号", "--map", "行号", "明细", "--map", "金额", "实付",
-                 "--ignore-left", "更新时间", "--ignore-left", "历史标签", "--ignore-right", "批次",
-                 "--csv", "scope.csv", "--html", "scope.html")
+    output = run("compare", *inputs, *SCOPE_OPTIONS, "--json", "--csv", "scope.csv", "--html", "scope.html")
     expect("scoped JSON", json.loads(output), dict(expected["summary"], column_scope=scope))
     (folder / "scope.json").write_bytes(output)
     rows = verify_exports(folder, "scope", expected["summary"], scope["keys"], scope)
@@ -154,6 +158,52 @@ def verify_encodings(binary, folder):
         expect("invalid encoding cleanup", {p.name for p in root.iterdir()}, {"a", "b"})
 
 
+def verify_rules(binary, folder):
+    # Reuse the independently checked UTF-8 exports, but reload the same
+    # synthetic data from a pair of files with different encodings.
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        left = (folder / "column_scope_before.csv").read_bytes().decode("utf-8")
+        right = (folder / "column_scope_after.csv").read_bytes().decode("utf-8")
+        (root / "a").write_bytes(left.encode("gb18030"))
+        (root / "b").write_bytes(("\ufeff" + right).encode("utf-16be"))
+        name = "月结.rowlens.json"
+
+        def run(*args, code=0):
+            result = subprocess.run([binary, *args], cwd=root, capture_output=True, timeout=30)
+            expect("rules command exit", result.returncode, code)
+            return result.stdout
+
+        save = ("rules", "save", "a", "b", *SCOPE_OPTIONS, "--left-encoding", "gbk",
+                "--right-encoding", "utf-16be", "--out", name)
+        run(*save)
+        rules = (root / name).read_bytes()
+        scope = json.loads((folder / "scope.json").read_bytes())["column_scope"]
+        expect("portable rule settings", json.loads(rules), dict(
+            version=1, keys=scope["keys"], ignored_left=scope["ignored_left"],
+            ignored_right=scope["ignored_right"],
+            mappings=[p for p in scope["pairs"] if p["left"] != p["right"]],
+            left=dict(encoding="gb18030", delimiter="auto", headers=next(csv.reader(left.splitlines()))),
+            right=dict(encoding="utf-16be", delimiter="auto", headers=next(csv.reader(right.splitlines()))),
+        ))
+        run(*save, code=2)
+        expect("rule overwrite protection", (root / name).read_bytes(), rules)
+        check = ("rules", "check", "a", "b", "--rules", name)
+        expect("header-only preflight", "未检查数据记录" in run(*check).decode(), True)
+        compare = ("compare", "a", "b", "--rules", name, "--json", "--temp-dir", ".",
+                   "--csv", "scope.csv", "--html", "scope.html")
+        run(*compare, "--left-delimiter", "auto", code=2)
+        expect("saved rule JSON", run(*compare), (folder / "scope.json").read_bytes())
+        for export in ("scope.csv", "scope.html"):
+            path = root / export
+            expect("saved rule export", path.read_bytes() == (folder / export).read_bytes(), True)
+            path.unlink()
+        (root / "a").write_bytes(left.replace("更新时间", "更新日期", 1).encode("gb18030"))
+        run(*check, code=2)
+        expect("drift prevents comparison", run(*compare, code=2), b"")
+        expect("no partial exports", {p.name for p in root.iterdir()}, {"a", "b", name})
+
+
 def verify_cli(binary, folder):
     def run(*args):
         return subprocess.check_output(
@@ -191,12 +241,13 @@ def verify_cli(binary, folder):
     expect("original file", (folder / "原 表.csv").read_bytes(), before.encode())
     expect("updated file", (folder / "新 表.tsv").read_bytes(), after.encode())
     verify_column_scope(folder, run)
+    verify_rules(binary, folder)
     verify_encodings(binary, folder)
     expect("working directory entries", {path.name for path in folder.iterdir()},
            {"原 表.csv", "新 表.tsv", "示例.csv", "示例.html", "差异.csv", "差异.html",
             "column_scope_before.csv", "column_scope_after.csv", "scope.json", "scope.csv", "scope.html",
             "empty.csv", "empty.html"})
-    print("CLI, input encodings, column scope, UTF-8 CSV and offline HTML verified.", flush=True)
+    print("CLI, saved rules, input encodings, column scope, UTF-8 CSV and offline HTML verified.", flush=True)
 
 
 def verify_binaries(binaries, snapshot_dir=None, cli_only=False):
