@@ -4229,7 +4229,7 @@ dependencies = [
 
 [[package]]
 name = "reconcile"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "csv",
  "memchr",
@@ -4369,7 +4369,7 @@ dependencies = [
 
 [[package]]
 name = "rowlens"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
