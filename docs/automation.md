@@ -31,7 +31,7 @@ Windows 构建没有代码签名。macOS 应用仅使用本机临时签名，未
 
 ## 发布与校验
 
-1. 同步根包、`crates/reconcile` 和 `package.json` 的版本及两个锁文件。按版本提交中文说明，例如 [v0.2.0.md](../.github/releases/v0.2.0.md)，核对下载链接和使用限制。
+1. 同步根包、`crates/reconcile` 和 `package.json` 的版本及两个锁文件。按版本提交中文说明，例如 [v0.3.0.md](../.github/releases/v0.3.0.md)，核对下载链接和使用限制。
 2. 在候选提交上运行 CI、Dependency audit 和全部平台的 Packages。核对测试、解压验收和跨平台比对结果，确认后推送指向该提交的 `v主版本.次版本.补丁` 标签。标签须与根 `Cargo.toml` 一致。
 3. 标签触发三端重新构建。发布任务只检出该提交中的 `.github/releases/`，优先使用与标签同名的 Markdown 文件。文件缺失时由 GitHub 自动生成说明。若文件为空或是符号链接，发布会停止。
 4. 工作流验证每个归档的 SHA-256，再用 [gh release create --verify-tag](https://cli.github.com/manual/gh_release_create) 发布三个归档及 `SHA256SUMS`。工作流不会创建标签、提交或覆盖已有发布。发布后从公开页面下载并核验三个归档。
