@@ -10,6 +10,7 @@ mod input;
 mod merge;
 mod pack;
 mod report;
+mod rules;
 mod runs;
 mod status;
 mod transfer;
@@ -19,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use columns::{ColumnPair, ColumnRules, ColumnScope, ResolvedColumns, resolve_columns};
 pub use encoding::Encoding;
+pub use rules::{HeaderChange, RuleSet};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -28,6 +30,15 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum InputSide {
     Left,
     Right,
+}
+
+impl InputSide {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Left => "原表",
+            Self::Right => "新表",
+        }
+    }
 }
 
 #[derive(Debug, Error)]
@@ -48,6 +59,8 @@ pub enum Error {
         /// A short explanation without the file name or source text.
         message: String,
     },
+    #[error("表头与规则不符，{}", rules::describe(.0))]
+    RuleHeaders(Vec<HeaderChange>),
     #[error("文件操作失败：{0}")]
     Io(#[from] std::io::Error),
     #[error("CSV 读写失败：{0}")]

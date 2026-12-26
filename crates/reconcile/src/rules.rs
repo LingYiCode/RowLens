@@ -1,0 +1,190 @@
+//! Portable, header-bound reconciliation settings. No paths or source rows
+//! belong to the model. The on-disk format is isolated in wire.
+
+mod wire;
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use crate::columns::header_index;
+use crate::input::MAX_BYTES;
+use crate::{ColumnRules, Encoding, Error, Input, InputSide, Result, resolve_columns};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Source {
+    encoding: Encoding,
+    delimiter: Option<u8>,
+    headers: Vec<String>,
+}
+
+impl Source {
+    fn input(&self, path: PathBuf) -> Input {
+        Input {
+            path,
+            delimiter: self.delimiter,
+            encoding: self.encoding,
+        }
+    }
+}
+
+/// A validated, reusable comparison setup. Header order may change between runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleSet {
+    left: Source,
+    right: Source,
+    keys: Vec<String>,
+    columns: ColumnRules,
+}
+
+/// Names are complete, in template order for missing columns and current file
+/// order for additions. Both sides can change in the same comparison.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeaderChange {
+    pub side: InputSide,
+    pub missing: Vec<String>,
+    pub added: Vec<String>,
+}
+
+impl RuleSet {
+    /// Capture the selected formats and decoded headers, never the file paths.
+    /// The JSON file limit applies to load and save, not in-memory settings.
+    pub fn capture(
+        left: &Input,
+        right: &Input,
+        left_headers: &[String],
+        right_headers: &[String],
+        keys: &[String],
+        columns: &ColumnRules,
+    ) -> Result<Self> {
+        validate(left_headers, right_headers, keys, columns)?;
+        let source = |input: &Input, headers: &[String]| -> Result<Source> {
+            if input.delimiter.is_some_and(|d| !b",\t;|".contains(&d)) {
+                return Err(Error::Invalid("规则分隔符无效".into()));
+            }
+            Ok(Source {
+                encoding: input.encoding,
+                delimiter: input.delimiter,
+                headers: headers.to_vec(),
+            })
+        };
+        Ok(Self {
+            left: source(left, left_headers)?,
+            right: source(right, right_headers)?,
+            keys: keys.to_vec(),
+            columns: columns.clone(),
+        })
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        wire::load(path)
+    }
+
+    /// Publish a complete UTF-8 JSON file without replacing an existing path.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        wire::save(self, path)
+    }
+
+    pub fn inputs(&self, left: impl Into<PathBuf>, right: impl Into<PathBuf>) -> (Input, Input) {
+        (self.left.input(left.into()), self.right.input(right.into()))
+    }
+
+    pub fn keys(&self) -> &[String] {
+        &self.keys
+    }
+
+    pub fn columns(&self) -> &ColumnRules {
+        &self.columns
+    }
+
+    fn side(&self, side: InputSide) -> &Source {
+        match side {
+            InputSide::Left => &self.left,
+            InputSide::Right => &self.right,
+        }
+    }
+
+    pub fn encoding(&self, side: InputSide) -> Encoding {
+        self.side(side).encoding
+    }
+
+    pub fn delimiter(&self, side: InputSide) -> Option<u8> {
+        self.side(side).delimiter
+    }
+
+    pub fn headers(&self, side: InputSide) -> &[String] {
+        &self.side(side).headers
+    }
+
+    /// Check the complete input schemas, including ignored and automatically
+    /// matched fields. A newly added name on both sides still changes scope.
+    pub fn check_headers(&self, left: &[String], right: &[String]) -> Result<()> {
+        let mut changes = Vec::new();
+        for (side, actual) in [(InputSide::Left, left), (InputSide::Right, right)] {
+            let expected = self.headers(side);
+            if actual == expected {
+                continue;
+            }
+            let current = header_index(actual)
+                .map_err(|message| Error::Invalid(format!("{}{message}", side.label())))?;
+            let saved: HashSet<_> = expected.iter().map(String::as_str).collect();
+            let missing: Vec<_> = expected
+                .iter()
+                .filter(|s| !current.contains_key(s.as_str()))
+                .cloned()
+                .collect();
+            let added: Vec<_> = actual
+                .iter()
+                .filter(|s| !saved.contains(s.as_str()))
+                .cloned()
+                .collect();
+            if !missing.is_empty() || !added.is_empty() {
+                changes.push(HeaderChange {
+                    side,
+                    missing,
+                    added,
+                });
+            }
+        }
+        if changes.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::RuleHeaders(changes))
+        }
+    }
+}
+
+fn validate(
+    left: &[String],
+    right: &[String],
+    keys: &[String],
+    columns: &ColumnRules,
+) -> Result<()> {
+    if keys.is_empty() {
+        return Err(Error::Invalid("规则必须包含至少一列主键".into()));
+    }
+    for names in [left, right] {
+        let bytes = names.iter().map(String::len).sum::<usize>() + names.len().saturating_sub(1);
+        if bytes > MAX_BYTES {
+            return Err(Error::Invalid("规则中的单侧表头超过 4 MiB".into()));
+        }
+    }
+    resolve_columns(left, right, keys, columns)?;
+    Ok(())
+}
+
+pub(crate) fn describe(changes: &[HeaderChange]) -> String {
+    let mut parts = Vec::new();
+    for change in changes {
+        for (label, names) in [("缺少", &change.missing), ("新增", &change.added)] {
+            if let Some(first) = names.first() {
+                let sample: String = first.chars().take(80).collect();
+                parts.push(format!(
+                    "{}{label} {} 列（如「{sample}」）",
+                    change.side.label(),
+                    names.len()
+                ));
+            }
+        }
+    }
+    parts.join("，")
+}
