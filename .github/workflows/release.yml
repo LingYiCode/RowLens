@@ -34,6 +34,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: Read release notes from the tagged revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: /.github/releases/
+          sparse-checkout-cone-mode: false
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: package-*
@@ -52,17 +59,17 @@ jobs:
             "RowLens-$tag-linux-x64.tar.gz"
             "RowLens-$tag-macos-arm64.tar.gz"
           )
+          : > SHA256SUMS
           for file in "${files[@]}"; do
             digest=$(sha256sum -- "$file")
             test "$digest" = "$(cat "$file.sha256")"
             echo "$digest" >> SHA256SUMS
           done
           notes=(--generate-notes)
-          if [[ "$tag" == v0.1.0 ]]; then
-            body="$RUNNER_TEMP/rowlens-release.md"
-            gh api -H 'Accept: application/vnd.github.raw+json' \
-              "repos/$GITHUB_REPOSITORY/contents/.github/releases/$tag.md?ref=$GITHUB_SHA" > "$body"
-            test -s "$body"
+          body="$GITHUB_WORKSPACE/.github/releases/$tag.md"
+          if [[ -e "$body" || -L "$body" ]]; then
+            [[ -f "$body" && ! -L "$body" ]]
+            grep -q '[^[:space:]]' "$body"
             notes=(--notes-file "$body")
           fi
           gh release create "$tag" "${files[@]}" SHA256SUMS \

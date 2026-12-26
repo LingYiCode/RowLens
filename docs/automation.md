@@ -31,7 +31,10 @@ Windows 构建没有代码签名。macOS 应用仅使用本机临时签名，未
 
 ## 发布与校验
 
-维护者确认版本和变更后，推送与根 `Cargo.toml` 中版本相同的 `v主版本.次版本.补丁` 标签。三个平台都通过后，独立发布任务检查每个归档的 SHA-256，再使用 [gh release create --verify-tag](https://cli.github.com/manual/gh_release_create) 创建 Release。不会写入版本标签、提交或覆盖已有发布。`v0.1.0` 使用标签对应提交中的[中文发布说明](../.github/releases/v0.1.0.md)，后续版本默认使用 GitHub 自动生成的说明。
+1. 同步根包、`crates/reconcile` 和 `package.json` 的版本及两个锁文件。按版本提交中文说明，例如 [v0.2.0.md](../.github/releases/v0.2.0.md)，核对下载链接和使用限制。
+2. 在候选提交上运行 CI、Dependency audit 和全部平台的 Packages。核对测试、解压验收和跨平台比对结果，确认后推送指向该提交的 `v主版本.次版本.补丁` 标签。标签须与根 `Cargo.toml` 一致。
+3. 标签触发三端重新构建。发布任务只检出该提交中的 `.github/releases/`，优先使用与标签同名的 Markdown 文件。文件缺失时由 GitHub 自动生成说明。若文件为空或是符号链接，发布会停止。
+4. 工作流验证每个归档的 SHA-256，再用 [gh release create --verify-tag](https://cli.github.com/manual/gh_release_create) 发布三个归档及 `SHA256SUMS`。工作流不会创建标签、提交或覆盖已有发布。发布后从公开页面下载并核验三个归档。
 
 在下载目录核对所需平台的哈希值，Windows 可使用 `Get-FileHash -Algorithm SHA256 文件名`，Linux 用 `sha256sum 文件名`，macOS 用 `shasum -a 256 文件名`。对照 Release 中的 `SHA256SUMS`。单个平台打包失败时，在 Actions 重跑失败的作业即可。
 
