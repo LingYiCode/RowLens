@@ -10,28 +10,6 @@ use crate::{
     Result, RuleSet, check_cancel, resolve_columns,
 };
 
-fn workspace(options: &Options) -> Result<tempfile::TempDir> {
-    let mut builder = tempfile::Builder::new();
-    builder.prefix("rowlens-");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o700));
-    }
-    if let Some(path) = &options.temp_dir {
-        return Ok(builder.tempdir_in(path)?);
-    }
-    // /tmp is often a RAM-backed filesystem on Linux. Honor explicit TMPDIR
-    // first, and fall back to the system default if /var/tmp is unavailable.
-    #[cfg(target_os = "linux")]
-    if std::env::var_os("TMPDIR").is_none()
-        && let Ok(dir) = builder.tempdir_in("/var/tmp")
-    {
-        return Ok(dir);
-    }
-    Ok(builder.tempdir()?)
-}
-
 pub(crate) enum Binding<'a> {
     Manual(&'a ColumnRules),
     Saved(&'a RuleSet),
@@ -61,7 +39,7 @@ pub(crate) fn compare(
     };
     let layout = resolve_columns(&left.headers, &right.headers, &options.keys, rules)?;
     let source_widths = [left.headers.len(), right.headers.len()];
-    let storage = workspace(options)?;
+    let storage = crate::space::workspace(options.temp_dir.as_deref())?;
     let dir = storage.path();
     let mut sorter = Sorter::new(dir, options.memory_mib)?;
     let mut left_rows = 0;

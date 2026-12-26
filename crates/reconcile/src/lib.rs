@@ -12,6 +12,7 @@ mod pack;
 mod report;
 mod rules;
 mod runs;
+mod space;
 mod status;
 mod transfer;
 
@@ -22,6 +23,7 @@ pub use columns::{ColumnPair, ColumnRules, ColumnScope, ResolvedColumns, resolve
 pub use encoding::Encoding;
 pub use rules::{HeaderChange, RuleSet};
 use serde::Serialize;
+pub use space::{available_space, temporary_space};
 use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, Error>;

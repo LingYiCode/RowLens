@@ -4242,10 +4242,12 @@ dependencies = [
  "encoding_rs",
  "lz4_flex",
  "memchr",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.24",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
