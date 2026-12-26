@@ -2946,6 +2946,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lz4_flex"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd299669dda1653203f6964918007a601ac97198f71d3db01c6037f32f0c15db"
+
+[[package]]
 name = "mac-notification-sys"
 version = "0.6.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4231,7 +4237,9 @@ dependencies = [
 name = "reconcile"
 version = "0.2.0"
 dependencies = [
+ "crc32fast",
  "csv",
+ "lz4_flex",
  "memchr",
  "serde",
  "serde_json",

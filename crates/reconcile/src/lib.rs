@@ -3,6 +3,7 @@
 //! Records are compared as text. In particular, `001` and `1` are distinct.
 //! Dropping the final owner of a comparison removes its temporary index.
 
+mod blocks;
 mod input;
 mod merge;
 mod pack;

@@ -4,29 +4,34 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use tempfile::{NamedTempFile, TempPath};
 
+use crate::blocks;
 use crate::pack::{MAX_PACKED, Packet, TAG_SUFFIX, bad_index};
 use crate::transfer::Transfer;
 use crate::{Error, Result, check_cancel};
 
-const RUN_BUFFER: usize = 128 * 1024;
 const MAX_FAN_IN: usize = 48;
 
 pub(crate) struct Run {
     path: TempPath,
     rows: u64,
+    plain_crc: Option<u32>,
 }
 
-fn new_file(dir: &Path, rows: u64) -> Result<(BufWriter<Transfer>, Run)> {
+fn new_file(dir: &Path, rows: u64, packed: bool) -> Result<(blocks::Writer<Transfer>, Run)> {
     let (file, path) = NamedTempFile::new_in(dir)?.into_parts();
     Ok((
-        BufWriter::with_capacity(512 * 1024, Transfer::new(file, "临时排序文件写入")),
-        Run { path, rows },
+        blocks::writer(Transfer::new(file, "临时排序文件写入"), packed),
+        Run {
+            path,
+            rows,
+            plain_crc: None,
+        },
     ))
 }
 
@@ -89,9 +94,9 @@ impl<'a> Sorter<'a> {
             self.flush(cancel)?;
         }
         if size > self.arena.capacity() {
-            let (mut writer, run) = new_file(self.dir, 1)?;
+            let (mut writer, mut run) = new_file(self.dir, 1, blocks::worthwhile(&packet.cells))?;
             write_packet(&mut writer, packet)?;
-            writer.flush()?;
+            run.plain_crc = blocks::finish(writer)?;
             self.runs.push_back(run);
             return Ok(());
         }
@@ -112,14 +117,18 @@ impl<'a> Sorter<'a> {
         check_cancel(cancel)?;
         self.slots
             .sort_unstable_by(|a, b| a.key(&self.arena).cmp(b.key(&self.arena)));
-        let (mut writer, run) = new_file(self.dir, self.slots.len() as u64)?;
+        let (mut writer, mut run) = new_file(
+            self.dir,
+            self.slots.len() as u64,
+            blocks::worthwhile(&self.arena),
+        )?;
         for chunk in self.slots.chunks(1024) {
             check_cancel(cancel)?;
             for slot in chunk {
                 writer.write_all(&self.arena[slot.start as usize..slot.end as usize])?;
             }
         }
-        writer.flush()?;
+        run.plain_crc = blocks::finish(writer)?;
         self.runs.push_back(run);
         self.slots.clear();
         self.arena.clear();
@@ -165,13 +174,17 @@ impl Plan {
         while self.runs.len() > self.fan_in {
             let count = self.fan_in.min(self.runs.len() - self.fan_in + 1);
             let inputs: Vec<_> = self.runs.drain(..count).collect();
-            let (mut output, run) = new_file(dir, inputs.iter().map(|r| r.rows).sum())?;
+            let (mut output, mut run) = new_file(
+                dir,
+                inputs.iter().map(|r| r.rows).sum(),
+                inputs.iter().any(|r| r.plain_crc.is_none()),
+            )?;
             let mut stream = Stream::open(inputs)?;
             while stream.read(&mut record)? {
                 next()?;
                 write_packet(&mut output, &record)?;
             }
-            output.flush()?;
+            run.plain_crc = blocks::finish(output)?;
             self.runs.push_back(run);
         }
         Stream::open(self.runs.into())
@@ -182,9 +195,9 @@ type Head = Reverse<(Vec<u8>, usize, usize)>;
 
 pub(crate) struct Stream {
     heap: BinaryHeap<Head>,
-    readers: Vec<BufReader<Transfer>>,
+    readers: Vec<blocks::Reader<Transfer>>,
     // Delete run files after the readers close, including on cancellation.
-    _runs: Vec<Run>,
+    runs: Vec<Run>,
 }
 
 impl Stream {
@@ -192,12 +205,12 @@ impl Stream {
         let mut s = Self {
             heap: BinaryHeap::new(),
             readers: Vec::new(),
-            _runs: runs,
+            runs,
         };
-        for i in 0..s._runs.len() {
-            s.readers.push(BufReader::with_capacity(
-                RUN_BUFFER,
-                Transfer::new(File::open(&s._runs[i].path)?, "临时排序文件读取"),
+        for i in 0..s.runs.len() {
+            s.readers.push(blocks::Reader::new(
+                Transfer::new(File::open(&s.runs[i].path)?, "临时排序文件读取"),
+                s.runs[i].plain_crc,
             ));
             s.read_head(i, Vec::new())?;
         }
@@ -206,9 +219,17 @@ impl Stream {
 
     fn read_head(&mut self, idx: usize, mut tag: Vec<u8>) -> Result<()> {
         let reader = &mut self.readers[idx];
-        if reader.fill_buf()?.is_empty() {
-            return Ok(());
+        // Check the trusted row count too. Removing a complete terminal
+        // block must never turn into a successful partial comparison.
+        let remaining = &mut self.runs[idx].rows;
+        if *remaining == 0 {
+            return if reader.is_empty()? {
+                Ok(())
+            } else {
+                Err(bad_index())
+            };
         }
+        *remaining -= 1;
         let mut sizes = [0u8; 8];
         reader.read_exact(&mut sizes)?;
         let tag_len = u32::from_le_bytes(sizes[..4].try_into().unwrap()) as usize;
@@ -236,5 +257,73 @@ impl Stream {
         let old = std::mem::replace(&mut packet.tag, tag);
         self.read_head(idx, old)?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(dir: &Path, value: u8, packed: bool) -> Run {
+        let (mut writer, mut run) = new_file(dir, 1, packed).unwrap();
+        let packet = Packet {
+            tag: vec![value; TAG_SUFFIX + 5],
+            cells: vec![value; 70_000],
+        };
+        write_packet(&mut writer, &packet).unwrap();
+        run.plain_crc = blocks::finish(writer).unwrap();
+        run
+    }
+
+    #[test]
+    fn missing_or_extra_complete_packets_cannot_change_the_summary() {
+        for packed in [true, false] {
+            for claimed in [0, 2] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut run = one(dir.path(), 7, packed);
+                run.rows = claimed;
+                let result =
+                    Stream::open(vec![run]).and_then(|mut s| s.read(&mut Packet::default()));
+                assert!(result.is_err());
+                assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_formats_merge_in_order_and_cancelled_compaction_releases_all_files() {
+        for cancel in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let plan = Plan {
+                runs: [3, 1, 2, 5, 4]
+                    .map(|id| one(dir.path(), id, id % 2 == 1))
+                    .into(),
+                fan_in: 2,
+            };
+            let mut done = 0;
+            let expected = plan.total_work();
+            let result = plan.compact(dir.path(), || {
+                done += 1;
+                if cancel && done == 2 {
+                    Err(Error::Cancelled)
+                } else {
+                    Ok(())
+                }
+            });
+            if cancel {
+                assert!(matches!(result, Err(Error::Cancelled)));
+            } else {
+                let mut stream = result.unwrap();
+                let mut packet = Packet::default();
+                for id in 1..=5 {
+                    assert!(stream.read(&mut packet).unwrap());
+                    assert_eq!(packet.cells, vec![id; 70_000]);
+                    done += 1;
+                }
+                assert!(!stream.read(&mut packet).unwrap());
+                assert_eq!(done, expected);
+            }
+            assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+        }
     }
 }
