@@ -1,6 +1,6 @@
 # 从导入到复核
 
-点击「载入示例」后，可以用同一组订单试选匹配键、查找记录、导出报告。末尾的宽表示例另用 500 列合成数据演示。macOS 请用 `⌘` 替代文中的 `Ctrl`。
+点击「载入示例」后，可以用同一组订单试选匹配键、查找记录、导出报告。长备注与 500 列宽表的截图另用合成数据演示。macOS 请用 `⌘` 替代文中的 `Ctrl`。
 
 ## 选表
 
@@ -34,19 +34,39 @@
 
 在右侧底部点击「筛选字段」或按 `Ctrl+Shift+F`，输入「单价」。按 `↑ ↓` 切换订单，按回车把焦点移回列表并保留筛选。若同时开启「只看变化」，单价未变的记录不会显示这一列。按 `Esc` 退出字段筛选，回到刚才查看的字段附近。
 
+### 定位长字段
+
+点击字段，或在字段名筛选框只剩一列时按 `Ctrl+Enter`。下图的两条配送备注看起来一样，原表却在第 2,442 位多了一个空格。弹窗列出差异附近的片段、字符名称和 `U+0020` 编码。新表在此之前就已经结束。按 `Esc` 回到刚才的筛选框。
+
+![深色窗口中定位配送备注结尾的空格，另一侧显示字段结束](images/difference.png)
+
+位置从 1 开始，按 Unicode 码点计数。一个表情可能包含多个码点。组合符、回车 CR、换行 LF 各占一位。周围片段里的控制符以 `·` 提示，复制时保留原值。此处仅定位首处变化，之后仍可能有其他差异。桌面端最多预览 4,000 位，滚动可查看预览，点击「复制原值」可获取完整字段。
+
 ## 导出后复核
 
 若已筛选分类，导出前可取消勾选「仅导出当前分类」。保留完整差异请选择 CSV。离线 HTML 最多内嵌 5,000 条差异、16 MiB 数据。按 `/` 可全文检索报告内的主键、字段值和记录号。多个词用空格分隔，记录需同时包含这些词。按回车查找下一条，按 `Shift+Enter` 回到上一条，按 `Esc` 清空搜索。
 
 ![在浏览器中离线复核导出的差异](images/report.png)
 
+有变化的字段名带有下划线和箭头，点击可查看首处不同。只筛到一个变更列时也可按 `Ctrl+Enter` 打开。超过 160 位的字段可以「展开全文」。按 `Esc` 返回当前字段，再次按下可结束字段筛选。旧报告的界面随文件保存，要使用新版界面请重新导出。
+
 下图在 500 列的订单中搜索「杭州」，再按 `Ctrl+Shift+F` 输入「结算金额 450」。右侧只显示这一列，左侧全文搜索仍包含隐藏的城市列。清除字段筛选后，报告会回到包含第 450 列的字段页。手机上点一条记录展开[窄屏详情](images/fields-mobile.png)，用上方箭头切换记录。
 
 ![用一列结算金额核对 103 条记录](images/fields.png)
 
+## 外观与动效
+
+桌面右上角打开「偏好设置」或按 `Ctrl+,`，可切换跟随系统、浅色和深色。只想取消动画时，勾选「减少动态效果」即可。「恢复跟随系统」让动效再次采用系统设置。桌面端仅保存这两项偏好，[偏好文件位置](quickstart.md#外观与动效)因平台而异。
+
+![切换到深色，同时保持动效跟随系统](images/preferences.png)
+
+报告右上角可单独切换外观。浏览器拒绝本地存储时，手动选择仅本次有效。中文、表情符号和数字字宽依赖设备字体。Linux 可安装 Noto Sans CJK 和 Noto Color Emoji。缺字时，可通过 `U+` 编码核对差异。
+
 ## 图标与界面取舍
 
 **复核位置。** CSVLens 用户希望[从当前位置查找](https://github.com/YS-L/csvlens/issues/173)、[清除筛选后保留选中行](https://github.com/YS-L/csvlens/issues/170)，也有人提出[只查当前记录](https://github.com/YS-L/csvlens/issues/145)。Rainbow CSV 用户遇到过[展开长表头后跳回顶部](https://github.com/mechatroner/vscode_rainbow_csv/issues/260)。行鉴分别保留来源记录和字段位置，让全文搜索与字段名筛选独立工作。
+
+**长字段。** [WinMerge 用户报告](https://github.com/WinMerge/winmerge/issues/2050)指出长行里的差异容易落在屏幕外，[DBeaver 用户](https://github.com/dbeaver/dbeaver/issues/42336)希望长单元格可以换行。行鉴保留紧凑的记录列表，在打开字段详情时才计算第一个不同码点。关闭弹窗按 [W3C 对话框交互指南](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/)恢复焦点，报告在[强制颜色模式](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/At-rules/%40media/forced-colors)使用系统高亮色和对应文字色。
 
 **真实使用问题。** 其他桌面应用的用户曾报告[同形图标容易误点](https://github.com/openai/codex/issues/32096)、[深色底辨识困难](https://github.com/super-productivity/super-productivity/issues/6600)和[高分屏图标模糊](https://github.com/anefzaoui/misterdownloadmanager/issues/3521)。行鉴用双栏账行和跨栏的白勾表达对账，把放大镜留给查找。桌面与报告共用[同一份图稿](../assets/desktop/rowlens.svg)，按[系统图标尺寸](https://learn.microsoft.com/en-us/windows/apps/design/style/iconography/app-icon-construction)单独调整小尺寸的间距和笔画。
 
