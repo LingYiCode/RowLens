@@ -12,8 +12,8 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use reconcile::{
-    ColumnPair, ColumnRules, ColumnScope, Comparison, Input, Kind, Options, Phase, Progress,
-    Summary, compare_with_rules, preview,
+    ColumnPair, ColumnRules, ColumnScope, Comparison, Encoding, Input, Kind, Options, Phase,
+    Progress, Summary, compare_with_rules, preview,
 };
 use rowlens::{report, sample};
 use serde::Serialize;
@@ -32,6 +32,9 @@ enum Command {
         file: PathBuf,
         #[arg(short, long, value_enum, default_value_t = Separator::Auto)]
         delimiter: Separator,
+        /// 输入编码。GBK 与 GB18030 使用同一解码器，BOM 必须与所选编码一致
+        #[arg(long, value_enum, ignore_case = true, default_value_t = Charset::Utf8)]
+        encoding: Charset,
         #[arg(short, long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(0..=100))]
         rows: u32,
     },
@@ -51,6 +54,12 @@ enum Command {
         left_delimiter: Separator,
         #[arg(long, value_enum, default_value_t = Separator::Auto)]
         right_delimiter: Separator,
+        /// 原表输入编码。gbk 是 gb18030 的别名
+        #[arg(long, value_enum, ignore_case = true, default_value_t = Charset::Utf8)]
+        left_encoding: Charset,
+        /// 新表输入编码。两侧均须与各自的 BOM 一致
+        #[arg(long, value_enum, ignore_case = true, default_value_t = Charset::Utf8)]
+        right_encoding: Charset,
         #[command(flatten)]
         columns: ColumnArgs,
         #[command(flatten)]
@@ -73,8 +82,10 @@ enum Separator {
 }
 
 impl Separator {
-    fn input(self, path: PathBuf) -> Input {
+    fn input(self, path: PathBuf, charset: Charset) -> Input {
         Input {
+            path,
+            encoding: charset.into(),
             delimiter: match self {
                 Self::Auto => None,
                 Self::Comma => Some(b','),
@@ -82,7 +93,32 @@ impl Separator {
                 Self::Semicolon => Some(b';'),
                 Self::Pipe => Some(b'|'),
             },
-            ..Input::new(path)
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Charset {
+    #[value(name = "utf-8", alias = "utf8")]
+    Utf8,
+    #[value(name = "gb18030", alias = "gbk")]
+    Gb18030,
+    #[value(name = "big5")]
+    Big5,
+    #[value(name = "utf-16le", alias = "utf16le")]
+    Utf16Le,
+    #[value(name = "utf-16be", alias = "utf16be")]
+    Utf16Be,
+}
+
+impl From<Charset> for Encoding {
+    fn from(value: Charset) -> Self {
+        match value {
+            Charset::Utf8 => Self::Utf8,
+            Charset::Gb18030 => Self::Gb18030,
+            Charset::Big5 => Self::Big5,
+            Charset::Utf16Le => Self::Utf16Le,
+            Charset::Utf16Be => Self::Utf16Be,
         }
     }
 }
@@ -288,9 +324,10 @@ fn execute() -> Result<ExitCode> {
         Command::Inspect {
             file,
             delimiter,
+            encoding,
             rows,
         } => {
-            let sample = preview(&delimiter.input(file), rows as usize)?;
+            let sample = preview(&delimiter.input(file, encoding), rows as usize)?;
             let mut out = io::stdout().lock();
             serde_json::to_writer_pretty(&mut out, &sample)?;
             writeln!(out)?;
@@ -302,12 +339,14 @@ fn execute() -> Result<ExitCode> {
             keys,
             left_delimiter,
             right_delimiter,
+            left_encoding,
+            right_encoding,
             columns,
             params,
         } => run(
             Options::new(
-                left_delimiter.input(before),
-                right_delimiter.input(after),
+                left_delimiter.input(before, left_encoding),
+                right_delimiter.input(after, right_encoding),
                 keys,
             ),
             columns.into(),

@@ -118,6 +118,42 @@ def verify_column_scope(folder, run):
     verify_exports(folder, "empty", summary, same_scope["keys"], same_scope)
 
 
+def verify_encodings(binary, folder):
+    # Decode the same two orders from independent standard-library encoders.
+    # Keep these inputs and exports out of the shared snapshot set.
+    before = '單號,項,名稱\r\n001,01,"台灣\r\n甲"\r\n001,02,🌲\r\n'
+    after = '項|名稱|單號\r\n02|乙|001\r\n01|"台灣\r\n甲"|001\r\n'
+    expected = dict(left_rows=2, right_rows=2, added=0, removed=0, changed=1, conflicts=0, unchanged=1)
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        baseline = None
+        for left, right in [("utf-8", "utf-8"), ("gb18030", "big5"), ("utf-16le", "utf-16be")]:
+            for name, text, encoding in (("a", before, left), ("b", after, right)):
+                marker = "\ufeff" if encoding.startswith("utf-16") else ""
+                (root / name).write_bytes((marker + text).encode(encoding))
+            command = [binary, "compare", "a", "b", "-k", "單號", "-k", "項", "--json",
+                       "--temp-dir", ".", "--csv", "diff.csv", "--html", "diff.html",
+                       "--left-encoding", left, "--right-encoding", right]
+            output = subprocess.check_output(command, cwd=root, timeout=30)
+            expect("mixed input totals", json.loads(output), expected)
+            exports = (output, (root / "diff.csv").read_bytes(), (root / "diff.html").read_bytes())
+            if baseline is None:
+                baseline = exports
+            expect("identical exports after decoding", exports == baseline, True)
+            for name in ("diff.csv", "diff.html"):
+                (root / name).unlink()
+        # The final UTF-16BE record is complete. A trailing half-unit starts record 4.
+        byte = (root / "b").stat().st_size + 1
+        with (root / "b").open("ab") as file:
+            file.write(b"\0")
+        bad = subprocess.run(command, cwd=root, capture_output=True, timeout=30)
+        expect("invalid encoding exit", bad.returncode, 2)
+        expect("no partial summary", bad.stdout, b"")
+        for hint in ("新表", "UTF-16BE", "第 4 条记录", f"第 {byte} 字节"):
+            expect("invalid source location", hint in bad.stderr.decode("utf-8"), True)
+        expect("invalid encoding cleanup", {p.name for p in root.iterdir()}, {"a", "b"})
+
+
 def verify_cli(binary, folder):
     def run(*args):
         return subprocess.check_output(
@@ -155,11 +191,12 @@ def verify_cli(binary, folder):
     expect("original file", (folder / "原 表.csv").read_bytes(), before.encode())
     expect("updated file", (folder / "新 表.tsv").read_bytes(), after.encode())
     verify_column_scope(folder, run)
+    verify_encodings(binary, folder)
     expect("working directory entries", {path.name for path in folder.iterdir()},
            {"原 表.csv", "新 表.tsv", "示例.csv", "示例.html", "差异.csv", "差异.html",
             "column_scope_before.csv", "column_scope_after.csv", "scope.json", "scope.csv", "scope.html",
             "empty.csv", "empty.html"})
-    print("CLI, column scope, UTF-8 CSV and offline HTML verified.", flush=True)
+    print("CLI, input encodings, column scope, UTF-8 CSV and offline HTML verified.", flush=True)
 
 
 def verify_binaries(binaries, snapshot_dir=None, cli_only=False):

@@ -450,3 +450,114 @@ fn escaped_column_metadata_must_fit_the_html_budget_before_publishing() {
         assert_eq!(fs::read_dir(p).unwrap().count(), 2);
     }
 }
+
+#[test]
+fn inspect_decodes_only_the_chosen_encoding_and_preserves_physical_size() {
+    let dir = tempdir().unwrap();
+    for (choice, bytes, text) in [
+        ("GBK", b"id\n\xd6\xd0".as_slice(), "中"),
+        ("gb18030", b"id\n\x94\x39\xb4\x38", "🌲"),
+        ("Big5", b"id\n\xa5\x78", "台"),
+        ("utf16le", b"\xff\xfei\0d\0\n\0\x22\x4e", "丢"),
+        ("UTF-16BE", b"\0i\0d\0\n\x4e\x22", "丢"),
+        ("utf8", "id\n茶".as_bytes(), "茶"),
+    ] {
+        fs::write(dir.path().join("sample"), bytes).unwrap();
+        let sample = stdout(
+            cli(dir.path(), &["inspect", "sample", "--encoding", choice]),
+            0,
+        );
+        assert_eq!(sample["bytes"], bytes.len());
+        assert_eq!(sample["headers"], json!(["id"]));
+        assert_eq!(sample["rows"], json!([{"record":2,"values":[text]}]));
+    }
+    fs::write(dir.path().join("sample"), b"id\n\xd6\xd0").unwrap();
+    for args in [
+        &["inspect", "sample"][..],
+        &["inspect", "sample", "--encoding", "auto"],
+        &["inspect", "sample", "--encoding", "utf-16"],
+    ] {
+        let output = cli(dir.path(), args);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
+fn compare_accepts_per_side_encodings_and_rejects_a_late_error_before_any_export() {
+    let root = tempdir().unwrap();
+    let directory = root.path();
+    fs::write(
+        directory.join("a"),
+        b"id;line;v;old\n001;01;\xd6\xd0;ignored\n",
+    )
+    .unwrap();
+    let mut right: Vec<_> = "\u{feff}new|v|item|key\r\nomitted|=6|01|001\r\n"
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    let mut args = vec![
+        "compare",
+        "a",
+        "b",
+        "-k",
+        "id",
+        "-k",
+        "line",
+        "--map",
+        "id",
+        "key",
+        "--map",
+        "line",
+        "item",
+        "--ignore-left",
+        "old",
+        "--ignore-right",
+        "new",
+        "--left-encoding",
+        "gbk",
+        "--right-encoding",
+        "utf16be",
+        "--json",
+        "--csv",
+        "out.csv",
+        "--html",
+        "out.html",
+        "--temp-dir",
+        ".",
+    ];
+    let byte = right.len() + 1;
+    right.push(0);
+    fs::write(directory.join("b"), &right).unwrap();
+    let rejected = cli(directory, &args);
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(rejected.stdout.is_empty());
+    let error = String::from_utf8(rejected.stderr).unwrap();
+    for expected in [
+        "新表",
+        "UTF-16BE",
+        "第 3 条记录",
+        &format!("第 {byte} 字节"),
+    ] {
+        assert!(error.contains(expected), "{error}");
+    }
+    assert_eq!(fs::read_dir(directory).unwrap().count(), 2);
+    right.pop();
+    fs::write(directory.join("b"), &right).unwrap();
+    args.push("--fail-on-diff");
+    let result = stdout(cli(directory, &args), 1);
+    assert_eq!(result["changed"], 1);
+    assert_eq!(result["column_scope"]["keys"], json!(["id", "line"]));
+    let report = report_data(&directory.join("out.html"));
+    assert_eq!(
+        report["rows"][0]["left"]["values"],
+        json!(["001", "01", "中"])
+    );
+    assert_eq!(
+        report["rows"][0]["right"]["values"],
+        json!(["001", "01", "=6"])
+    );
+    let csv = fs::read_to_string(directory.join("out.csv")).unwrap();
+    assert!(csv.starts_with('\u{feff}') && csv.contains("'=6") && csv.contains("新表.key"));
+    assert!(!csv.contains("ignored") && !csv.contains("omitted"));
+}
