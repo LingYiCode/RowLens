@@ -24,6 +24,9 @@ test("checks that the column scope matches the projected headers, key order and 
     scope => scope.ignored_left.push(scope.keys[0]),
     scope => scope.ignored_right.push(scope.pairs[0].right),
     scope => scope.ignored_right.push(null),
+    scope => scope.ignored_left.push(""),
+    scope => scope.ignored_right.push(" \u0085 "),
+    scope => { scope.pairs[2].right = "\t\u3000"; },
     scope => scope.pairs.pop(),
   ]) {
     const bad = structuredClone(report);
@@ -58,6 +61,9 @@ test("keeps a bounded column list for the widest report and one-sided exclusions
   assert.equal(last.rows.length, 64);
   assert.equal(last.page, 256);
   assert.equal(last.rows.at(-1).left, "商品属性16384");
+  const narrowed = scopePage(widest, "pairs", "商品属性16384", last.start);
+  assert.equal(narrowed.page, 1);
+  assert.equal(narrowed.rows[0].left, "商品属性16384");
 });
 
 test("keeps compound keys in the chosen order and preserves leading zeroes", () => {

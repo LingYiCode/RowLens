@@ -56,7 +56,8 @@ function validScope({ headers, keys }: Report, scope: ColumnScope) {
   const left = new Set<string>();
   const right = new Set<string>();
   function insert(side: Set<string>, name: string) {
-    if (typeof name !== "string" || side.has(name)) return false;
+    // Use the same Unicode White_Space set as Rust str::trim.
+    if (typeof name !== "string" || /^\p{White_Space}*$/u.test(name) || side.has(name)) return false;
     side.add(name);
     return true;
   }
@@ -95,8 +96,12 @@ export function scopePage(scope: ColumnScope, view: ColumnView, query: string, s
   let count = 0;
   function add(left?: string, right?: string) {
     if (term && !left?.toLowerCase().includes(term) && !right?.toLowerCase().includes(term)) return;
-    if (count++ < start || rows.length >= FIELD_PAGE_SIZE) return;
-    rows.push({ left, right, key: left === undefined ? undefined : keys.get(left) });
+    // Keep page one until the requested page exists. Narrowing a query can
+    // otherwise leave the cursor past the end with no rows to show.
+    if (count++ === start) rows.length = 0;
+    if (rows.length < FIELD_PAGE_SIZE) {
+      rows.push({ left, right, key: left === undefined ? undefined : keys.get(left) });
+    }
   }
   if (view === "keys") {
     const matches = new Map(scope.pairs.map(pair => [pair.left, pair.right]));
@@ -109,7 +114,7 @@ export function scopePage(scope: ColumnScope, view: ColumnView, query: string, s
       if (view === "pairs" || left !== right) add(left, right);
     }
   }
-  return { ...pageRange(count, start, FIELD_PAGE_SIZE), count, rows };
+  return { ...pageRange(count, start < count ? start : 0, FIELD_PAGE_SIZE), count, rows };
 }
 
 export function pageRange(count: number, selected: number, size = PAGE_SIZE) {

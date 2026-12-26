@@ -597,6 +597,13 @@ try {
   await click("#scope-open");
   await press("Control+f");
   assert.ok(await focused("#scope-query"));
+  await scopeQuery.fill("商品属性161");
+  await press("PageDown");
+  assert.ok(await locate("#scope-next").isDisabled());
+  await scopeQuery.fill("商品属性16199");
+  assert.equal(await scopeRows.count(), 1);
+  assert.equal(await locate("#scope-range").textContent(), "共 1 项");
+  await press("Escape");
   await press("PageDown");
   assert.equal(await scopeRows.count(), 64);
   assert.match(await scopeRows.first().textContent(), /商品属性65/);
