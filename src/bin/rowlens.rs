@@ -446,8 +446,8 @@ fn rule_command(action: RuleCommand) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn execute() -> Result<ExitCode> {
-    match Client::parse().command {
+fn execute(command: Command) -> Result<ExitCode> {
+    match command {
         Command::Inspect {
             file,
             delimiter,
@@ -498,15 +498,26 @@ fn execute() -> Result<ExitCode> {
     }
 }
 
+fn storage_hint(command: &Command) -> &'static str {
+    match command {
+        Command::Rules {
+            action: RuleCommand::Save { .. },
+        } => "规则保存位置的磁盘空间或配额不足。请释放空间，或将规则保存到其他磁盘。",
+        _ => {
+            "磁盘空间或配额不足。请释放空间，或用 --temp-dir 指定其他磁盘上的临时目录，并检查导出位置。"
+        }
+    }
+}
+
 fn main() -> ExitCode {
-    match execute() {
+    let command = Client::parse().command;
+    let storage_hint = storage_hint(&command);
+    match execute(command) {
         Ok(code) => code,
         Err(err) => {
             let message = terminal_text(&format!("{err:#}"));
             if reconcile::storage_full(err.as_ref()) {
-                eprintln!(
-                    "行鉴：磁盘空间或配额不足。请释放空间，或用 --temp-dir 指定其他磁盘上的临时目录，并检查导出位置。\n{message}"
-                );
+                eprintln!("行鉴：{storage_hint}\n{message}");
             } else {
                 eprintln!("行鉴：{message}");
             }
@@ -515,5 +526,23 @@ fn main() -> ExitCode {
                 _ => ExitCode::from(2),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disk_full_hint_for_rules_targets_the_save_location() {
+        let hint = |args: &[&str]| storage_hint(&Client::try_parse_from(args).unwrap().command);
+        let save = hint(&[
+            "rowlens", "rules", "save", "a", "b", "-k", "id", "--out", "r.json",
+        ]);
+        assert!(save.contains("规则保存位置"));
+        assert!(!save.contains("--temp-dir"));
+        assert!(
+            hint(&["rowlens", "compare", "a", "b", "--rules", "r.json"]).contains("--temp-dir")
+        );
     }
 }
