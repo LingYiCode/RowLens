@@ -134,7 +134,7 @@ struct Desk {
     modal_focus: FocusHandle,
     query: lookup::Query,
     smoke: Option<(u8, Rc<Cell<bool>>)>,
-    font: Option<&'static str>,
+    font: gpui::Font,
     // Keep the worker ahead of any borrowed temporary directory at drop.
     job: Option<Job>,
     pending_navigation: Option<work::Navigation>,
@@ -168,7 +168,7 @@ impl Desk {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let font_names = cx.text_system().all_font_names();
-        let font = [
+        let cjk = [
             "Microsoft YaHei UI",
             "PingFang SC",
             "Noto Sans CJK SC",
@@ -178,6 +178,17 @@ impl Desk {
         ]
         .into_iter()
         .find(|name| font_names.iter().any(|f| f == name));
+        // PingFang SC uses proportional digits. On macOS use the system
+        // face for tabular figures and keep the preferred CJK fallback.
+        let mut font = if cfg!(target_os = "macos") {
+            gpui::Font {
+                fallbacks: cjk.map(|name| gpui::FontFallbacks::from_fonts(vec![name.into()])),
+                ..Default::default()
+            }
+        } else {
+            gpui::font(cjk.unwrap_or(".SystemUIFont"))
+        };
+        font.features = gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]));
         Self {
             focus,
             modal_focus: cx.focus_handle(),
@@ -513,7 +524,7 @@ impl Render for Desk {
             .bg(rgb(CANVAS))
             .text_color(rgb(INK))
             .text_size(px(14.))
-            .when_some(self.font, |root, font| root.font_family(font))
+            .font(self.font.clone())
             .capture_any_mouse_down(cx.listener(|view, _, _, _| {
                 view.from_keyboard = false;
                 view.scroll_drag = None;
