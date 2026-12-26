@@ -1,0 +1,45 @@
+name: Dependency audit
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - package-lock.json
+      - .github/workflows/audit.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Audit Cargo.lock with RustSec
+        shell: bash
+        run: |
+          file="$RUNNER_TEMP/cargo-audit.tgz"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.23.0/cargo-audit-x86_64-unknown-linux-musl-v0.23.0.tgz -o "$file"
+          echo "4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811  $file" | sha256sum --check
+          tar -xzf "$file" -C "$RUNNER_TEMP" --strip-components=1 cargo-audit-x86_64-unknown-linux-musl-v0.23.0/cargo-audit
+          "$RUNNER_TEMP/cargo-audit" audit --file Cargo.lock
+
+      - name: Audit report dependencies
+        if: ${{ !cancelled() }}
+        run: npm audit --package-lock-only --audit-level=high

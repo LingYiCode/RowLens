@@ -1,0 +1,87 @@
+# 行鉴 RowLens
+
+[![三端构建与测试](https://github.com/LingYiCode/RowLens/actions/workflows/ci.yml/badge.svg)](https://github.com/LingYiCode/RowLens/actions/workflows/ci.yml)
+[![Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-116c5b)](LICENSE)
+
+两份 CSV 的行序和列序都变了，哪些订单真的改了金额？把原表和新表拖进行鉴，选中订单号和明细编号，就能按键对齐，逐字段核对旧值与新值。对账、预览和导出都在本机完成。
+
+## 开始使用
+
+从 [Releases](https://github.com/LingYiCode/RowLens/releases) 获取对应平台的压缩包，解压后打开桌面程序。每个包也包含命令行工具。
+
+| 平台 | 桌面程序 | 命令行 |
+| --- | --- | --- |
+| Windows x64 | `rowlens-desktop.exe` | `rowlens.exe` |
+| Linux x64 | `rowlens-desktop` | `rowlens` |
+| macOS Apple Silicon | `RowLens.app` | `rowlens` |
+
+Windows 版未做商业代码签名，macOS 版采用临时签名，未经 Apple 公证。下载后请按 [构建与发布说明](docs/automation.md) 校验 SHA-256。Linux 版基于 Ubuntu 24.04 构建，需要图形会话、可用的图形驱动和中文字体。
+
+1. 点击 **载入示例**，或拖入两份带表头的 UTF-8 文件。确认 A 是原表，B 是新表。
+2. 勾选能唯一确定一行的一列或多列，点击 **开始对账**。
+3. 通过 **修改、新增、删除、待确认** 筛选记录。选中左侧条目，右侧显示来源记录号和字段差异。勾选 **只看变化** 可隐藏相同字段。
+4. 选择 **导出结果**。CSV 适合保留全部差异，HTML 适合离线检索和审阅，也可只导出当前分类。
+
+用 `Ctrl+Enter` 开始、`1–5` 筛选、`↑ ↓` 切换记录、`Ctrl+E` 导出。macOS 用 `⌘` 替代 `Ctrl`。处理期间按 `Esc` 可取消。
+
+## 命令行
+
+在解压目录运行。Windows PowerShell 将 `./rowlens` 写成 `.\rowlens.exe`。
+
+```sh
+./rowlens demo --json --csv diff.csv --html review.html
+./rowlens inspect before.csv --rows 3
+./rowlens compare before.csv after.csv -k 订单号 -k 明细编号 --csv result.csv
+./rowlens compare A.csv B.tsv -k id --kind changed --html changes.html --fail-on-diff
+```
+
+`--json` 输出汇总。成功返回 0，启用 `--fail-on-diff` 且发现差异时返回 1，参数或数据错误返回 2，用户中断返回 130。示例包含 13 条相同、6 条修改、3 条新增、2 条删除和 3 条待确认源记录。
+
+## 对账规则与资源
+
+- 支持 UTF-8、BOM、带引号的换行及逗号、制表符、分号和竖线。自动识别依据表头，可手动指定分隔符。列名须唯一，两侧列名集合须一致。单条逻辑记录最多 4 MiB，最多 16,384 列。
+- 按原始文本比较，保留前导零、空格和金额精度。重复键、空键、字段数异常及受影响的另一侧记录进入“待确认”，按源记录计数。记录号从表头 1 开始，忽略物理空行。
+- Rust 引擎将有序分块写入临时目录，再归并并建立磁盘索引。默认排序缓冲为 48 MiB，另有解析、索引和界面开销。大表请为临时文件留足磁盘空间，可用 `--memory-mib 32 --temp-dir /path/to/fast-disk` 调整。临时目录应已存在且仅供可信用户访问。
+- CSV 使用 UTF-8 BOM，可能被表格软件识别为公式的字段会加单引号前缀。HTML 包含全量汇总和所选范围前 5,000 条以内的差异，内嵌数据上限 16 MiB。导出文件包含业务数据，请妥善保管。
+- 保留原文件，拒绝覆盖已有导出文件。一次请求 CSV 和 HTML 时依次保存，后者失败时已完成的 CSV 仍会保留。正常退出时清理临时索引。
+
+## 从源码运行
+
+安装 Rust stable、Git 和本机开发工具。Windows 使用 MSVC 与 Windows SDK，macOS 使用 Xcode。Ubuntu 24.04 可安装以下依赖。
+
+```sh
+sudo apt-get update
+sudo apt-get install build-essential pkg-config libfontconfig-dev libwayland-dev \
+  libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 mesa-vulkan-drivers \
+  fonts-noto-cjk xdg-desktop-portal xdg-desktop-portal-gtk
+```
+
+```sh
+git clone https://github.com/LingYiCode/RowLens.git
+cd RowLens
+cargo run --locked --bin rowlens-desktop -- --demo
+cargo run --release --locked --no-default-features --bin rowlens -- demo --json
+cargo build --release --locked --bins
+```
+
+桌面端使用 GPUI，命令行和桌面端共用 `crates/reconcile`。TypeScript 报告模板已随源码提交。修改 `web/` 时使用 Node.js 24，执行 `npm ci`、`npm run build` 并提交更新后的 `assets/report/index.html`。
+
+## 测试与贡献
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo build --locked --bins
+python3 .github/scripts/verify_native.py
+npm ci
+npm run check
+npm test
+npm run test:browser
+```
+
+跨平台验收脚本需要 Python 3.10 以上和图形会话，Windows 使用 `python`。浏览器测试需要 Chrome，可用 `CHROME` 指定 Chromium 路径。请用虚构数据[报告问题](https://github.com/LingYiCode/RowLens/issues/new/choose)，敏感问题请参阅[安全指引](.github/SECURITY.md)。
+
+## 许可
+
+采用 [Apache License 2.0](LICENSE)。第三方声明见 [NOTICE](NOTICE) 和 [Lucide 许可](assets/desktop/LICENSE-Lucide)。

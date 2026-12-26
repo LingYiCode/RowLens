@@ -1,0 +1,32 @@
+name: 问题反馈
+description: 报告对账结果、导出、性能或界面异常
+body:
+  - type: markdown
+    attributes:
+      value: 请只提供虚构样例，去掉姓名、邮箱、客户编号、真实路径和账单。安全问题请按安全指引私下报告。
+  - type: input
+    id: environment
+    attributes:
+      label: 版本和环境
+      placeholder: RowLens 0.1.0，Windows 11，桌面版
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 怎样复现
+      description: 列出操作步骤、分隔符和键列。性能问题请注明两表的大小、行数和可用内存。
+    validations:
+      required: true
+  - type: textarea
+    id: sample
+    attributes:
+      label: 最小虚构样例
+      description: 贴出两份文件各自的表头和几行数据。请勿上传原文件。
+      render: text
+  - type: textarea
+    id: result
+    attributes:
+      label: 期望结果和实际结果
+    validations:
+      required: true

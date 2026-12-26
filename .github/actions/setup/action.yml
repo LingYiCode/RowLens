@@ -1,0 +1,42 @@
+name: Prepare RowLens
+description: Install the desktop build prerequisites and compile the offline report.
+runs:
+  using: composite
+  steps:
+    - name: Install GPUI dependencies
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -qy --no-install-recommends \
+          build-essential pkg-config libfontconfig-dev libwayland-dev \
+          libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 \
+          mesa-vulkan-drivers xvfb xauth fonts-noto-cjk
+
+    - name: Install stable Rust
+      shell: bash
+      run: |
+        rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+        rustc +stable -vV
+
+    - name: Cache Cargo downloads
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/cache
+          ~/.cargo/registry/index
+        key: cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: cargo-v1-${{ runner.os }}-${{ runner.arch }}-
+
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '24'
+        cache: npm
+        cache-dependency-path: package-lock.json
+
+    - name: Build offline report
+      shell: bash
+      run: |
+        npm ci --no-audit --no-fund
+        npm run build
+        git diff --exit-code -- assets/report/index.html

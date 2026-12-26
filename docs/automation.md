@@ -1,0 +1,41 @@
+# GitHub 构建与发布
+
+工作流位于 `.github/workflows/`。使用 GitHub 托管运行器与内置令牌，无需配置个人访问令牌。主分支为 `main`。
+
+| 工作流 | 触发条件 | 输出 |
+| --- | --- | --- |
+| [CI](../.github/workflows/ci.yml) | 拉取请求、推送到主分支、手动执行 | 三端构建、对账与报告测试、原生窗口验收。Linux 额外运行 actionlint、Clippy、格式和 Chrome 离线交互测试 |
+| [Packages](../.github/workflows/release.yml) | 手动执行或推送形如 `v1.2.3` 的版本标签 | 原生压缩包、SHA-256 校验值。仅版本标签推送发布 Release |
+| [Dependency audit](../.github/workflows/audit.yml) | 主分支的锁文件或审计配置变化、手动执行 | Cargo 与 npm 安全公告检查，不改依赖、不创建提交或 PR |
+
+## 手动打包
+
+在 Actions → Packages → Run workflow 选择分支和平台。也可以在已登录 GitHub CLI 的本地仓库运行以下命令。
+
+```sh
+gh workflow run release.yml --ref main -f platform=windows
+gh run list --workflow release.yml --limit 5
+```
+
+平台可选 `all`、`windows`、`linux`、`macos`。手动打包在所选平台复用 CI，以 release 配置测试、构建并验收实际二进制。工作流运行页提供 14 天的制品下载。解开外层制品后，同一目录有压缩包和校验文件。
+
+| 运行器 | 架构 | 产物 |
+| --- | --- | --- |
+| Windows 2025 | x64 | ZIP 中有 `rowlens.exe` 和 `rowlens-desktop.exe` |
+| Ubuntu 24.04 | x64 | tar.gz 中有 `rowlens` 和 `rowlens-desktop` |
+| macOS 15 | Apple Silicon | tar.gz 中有 `rowlens` 和 `RowLens.app` |
+
+Windows 构建没有商业代码签名。macOS 应用仅使用本机临时签名，未做开发者签名或公证。自动化逐字段核对 CSV 和 HTML，启动 GPUI 窗口，运行示例对账、分类筛选及记录切换。发布前还应人工检查不同缩放比例、系统文件选择器和导出位置。
+
+## 发布与校验
+
+维护者确认版本和变更后，推送与根 `Cargo.toml` 中版本相同的 `v主版本.次版本.补丁` 标签。三个平台都通过后，独立发布任务检查每个归档的 SHA-256，再使用 [gh release create --verify-tag](https://cli.github.com/manual/gh_release_create) 创建 Release。不会写入版本标签、提交或覆盖已有发布。
+
+在下载目录核对所需平台的哈希值，Windows 可使用 `Get-FileHash -Algorithm SHA256 文件名`，Linux 用 `sha256sum 文件名`，macOS 用 `shasum -a 256 文件名`。对照 Release 中的 `SHA256SUMS`。单个平台打包失败时，在 Actions 重跑失败的作业即可。
+
+## 权限与维护
+
+- 只有标签的发布任务有 `contents: write`。其他任务只读，检出步骤不保留凭据，缓存仅包含依赖下载。
+- 若需要阻止未通过检查的合并，可在分支规则中添加 `Test ubuntu-24.04`、`Test windows-2025` 和 `Test macos-15`。工作流不会自行修改仓库规则。
+- 升级 Actions 时核对上游标签对应的完整提交 SHA。更新 actionlint 或 cargo-audit 时同步更新校验值。审计结果需由维护者评估和处理。
+- 平台依赖参考 [GPUI 构建说明](https://github.com/zed-industries/gpui/tree/main/docs/src/platforms)，运行器标签参考 [GitHub 官方列表](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)。
