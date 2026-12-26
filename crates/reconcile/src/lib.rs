@@ -1,4 +1,4 @@
-//! Local, bounded-memory reconciliation for two UTF-8 tables.
+//! Local, bounded-memory reconciliation for two text tables.
 //!
 //! Records are compared as text. In particular, `001` and `1` are distinct.
 //! Dropping the final owner of a comparison removes its temporary index.
@@ -67,6 +67,8 @@ pub struct Input {
     pub path: PathBuf,
     /// Comma, TAB, semicolon, or vertical bar. None detects from the header.
     pub delimiter: Option<u8>,
+    /// Explicit per-file encoding. A BOM must agree with this selection.
+    pub encoding: Encoding,
 }
 
 impl Input {
@@ -74,6 +76,7 @@ impl Input {
         Self {
             path: path.into(),
             delimiter: None,
+            encoding: Encoding::Utf8,
         }
     }
 }
@@ -112,6 +115,7 @@ pub struct Preview {
     pub headers: Vec<String>,
     pub rows: Vec<Row>,
     pub delimiter: u8,
+    /// Original file size in bytes, including any BOM.
     pub bytes: u64,
 }
 

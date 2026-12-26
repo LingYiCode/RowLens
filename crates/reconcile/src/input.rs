@@ -12,6 +12,7 @@ use crate::encoding::{Encoding, TextReader, invalid_byte};
 use crate::transfer::Transfer;
 use crate::{Error, Input, Preview, Result, Row};
 
+/// Logical size in UTF-8, before unescaping fields and excluding the line ending.
 pub(crate) const MAX_BYTES: usize = 4 << 20;
 pub(crate) const MAX_COLUMNS: usize = 16_384;
 pub(crate) const PAGE_BUDGET: usize = 16 << 20;
@@ -32,8 +33,10 @@ pub(crate) struct Table {
 }
 
 impl Table {
-    pub(crate) fn open(input: &Input) -> Result<Self> {
+    pub(crate) fn open(input: &Input, side: &str) -> Result<Self> {
         let path = &input.path;
+        let encoding = input.encoding;
+        let name = format!("{side}{}（{}）", path.display(), encoding.label());
         if input.delimiter.is_some_and(|d| !DELIMITERS.contains(&d)) {
             return Err(Error::Invalid("分隔符须为逗号、制表符、分号或竖线".into()));
         }
@@ -41,18 +44,15 @@ impl Table {
         // Check the path first, then validate the actual handle as well.
         let info = path
             .metadata()
-            .map_err(|e| Error::Invalid(format!("无法打开 {}，{e}", path.display())))?;
+            .map_err(|e| Error::Invalid(format!("无法打开 {name}，{e}")))?;
         if !info.is_file() {
-            return Err(Error::Invalid(format!("{} 不是普通文件", path.display())));
+            return Err(Error::Invalid(format!("{name} 不是普通文件")));
         }
-        let file = File::open(path)
-            .map_err(|e| Error::Invalid(format!("无法打开 {}，{e}", path.display())))?;
+        let file = File::open(path).map_err(|e| Error::Invalid(format!("无法打开 {name}，{e}")))?;
         let meta = file.metadata()?;
         if !meta.is_file() {
-            return Err(Error::Invalid(format!("{} 不是普通文件", path.display())));
+            return Err(Error::Invalid(format!("{name} 不是普通文件")));
         }
-        let encoding = Encoding::Utf8;
-        let name = format!("{}（{}）", path.display(), encoding.label());
         let source = BufReader::with_capacity(256 * 1024, Transfer::new(file, "输入文件读取"));
         let reader =
             TextReader::new(source, encoding).map_err(|error| stream_error(&name, 1, error))?;
@@ -70,7 +70,7 @@ impl Table {
             fields: Vec::new(),
         };
         if !t.next()? {
-            return Err(Error::Invalid(format!("{} 没有表头", path.display())));
+            return Err(Error::Invalid(format!("{} 没有表头", t.name)));
         }
         t.headers = t.row().values;
         crate::columns::header_index(&t.headers).map_err(|e| t.invalid(e))?;
@@ -89,7 +89,7 @@ impl Table {
         {
             return Err(Error::Invalid(format!(
                 "{} 在读取期间发生变化，请重新对账",
-                self.path.display()
+                self.name
             )));
         }
         Ok(())
@@ -131,7 +131,7 @@ impl Table {
                 end = buf.len();
             }
             if self.data.len() + end > MAX_BYTES {
-                return Err(self.invalid("单条记录超过 4 MiB，请检查引号或拆分长字段"));
+                return Err(self.invalid("单条记录按 UTF-8 计超过 4 MiB，请检查引号或拆分长字段"));
             }
             self.data.extend_from_slice(&buf[..end]);
             let mut n = end;
@@ -282,7 +282,7 @@ fn detect(record: &[u8]) -> u8 {
 }
 
 pub(crate) fn preview(input: &Input, limit: usize) -> Result<Preview> {
-    let mut t = Table::open(input)?;
+    let mut t = Table::open(input, "")?;
     let mut rows = Vec::new();
     let mut budget = PAGE_BUDGET;
     while rows.len() < limit && t.next()? {

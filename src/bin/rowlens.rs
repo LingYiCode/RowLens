@@ -75,7 +75,6 @@ enum Separator {
 impl Separator {
     fn input(self, path: PathBuf) -> Input {
         Input {
-            path,
             delimiter: match self {
                 Self::Auto => None,
                 Self::Comma => Some(b','),
@@ -83,6 +82,7 @@ impl Separator {
                 Self::Semicolon => Some(b';'),
                 Self::Pipe => Some(b'|'),
             },
+            ..Input::new(path)
         }
     }
 }

@@ -42,8 +42,8 @@ pub(crate) fn compare(
     if options.keys.is_empty() {
         return Err(Error::Invalid("请至少选择一列作为主键".into()));
     }
-    let mut left = Table::open(&options.left)?;
-    let mut right = Table::open(&options.right)?;
+    let mut left = Table::open(&options.left, "原表 ")?;
+    let mut right = Table::open(&options.right, "新表 ")?;
     let layout = resolve_columns(&left.headers, &right.headers, &options.keys, rules)?;
     let source_widths = [left.headers.len(), right.headers.len()];
     let storage = workspace(options)?;
