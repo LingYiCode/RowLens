@@ -38,6 +38,8 @@ try {
   const locate = selector => page.locator(selector);
   const click = selector => locate(selector).click();
   const press = key => page.keyboard.press(key);
+  const focused = selector => page.evaluate(s => document.activeElement.matches(s), selector);
+  const query = locate("#query");
 
   await open(sample(173), "demo");
   for (const width of [1440, 1024, 825, 390, 320]) {
@@ -69,9 +71,11 @@ try {
   await page.keyboard.type("SO-240111");
   assert.equal(await locate(".data-row").count(), 1);
   await press("Escape");
+  assert.ok(await focused('.data-row[aria-pressed="true"]'));
   await click(".category.all");
+  assert.equal(await locate("#position").textContent(), "4 / 173");
   await press("ArrowDown");
-  assert.equal(await locate("#key-value").textContent(), "SO-240109 / 01");
+  assert.equal(await locate("#key-value").textContent(), "SO-240112 / 01");
   await press("PageDown");
   assert.equal(await locate("#pages").inputValue(), "2");
   await press("End");
@@ -85,8 +89,72 @@ try {
   assert.equal(await locate("#position").textContent(), "101 / 173");
   await locate("#query").fill("unavailable");
   assert.ok(await locate("#empty").isVisible());
+  assert.equal(await locate("#hit").textContent(), "0 / 0");
+  assert.ok(await locate("#find-next").isDisabled());
+  await press("Enter");
+  assert.ok(await focused("#query"));
   await click("#reset");
   assert.equal(await locate(".data-row").count(), 50);
+  assert.equal(await locate("#position").textContent(), "101 / 173");
+
+  await query.fill("杭州");
+  await press("Shift+Enter");
+  assert.equal(await locate("#pages").inputValue(), "2");
+  assert.equal(await locate("#hit").textContent(), "100 / 173");
+  await press("Enter");
+  assert.ok(await focused("#query"));
+  assert.equal(await locate("#pages").inputValue(), "3");
+  await click("#find-next");
+  await press("Shift+F3");
+  assert.equal(await locate("#hit").textContent(), "101 / 173");
+  await click("#clear");
+  assert.ok(await focused("#query"));
+  await press("Escape");
+  await press("End");
+  await press("Control+f");
+  assert.ok(await focused("#query"));
+  await query.fill("杭州");
+  await press("F3");
+  assert.equal(await locate("#hit").textContent(), "1 / 173");
+  await press("Shift+Enter");
+  assert.equal(await locate("#hit").textContent(), "173 / 173");
+
+  await query.evaluate(node => {
+    node.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    node.value = "待选词";
+    node.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+    for (const key of ["Enter", "Escape", "F3"]) {
+      node.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, isComposing: true, key }));
+    }
+  });
+  assert.equal(await query.inputValue(), "待选词");
+  assert.equal(await locate("#hit").textContent(), "173 / 173");
+  await query.evaluate(node => node.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })));
+  assert.ok(await locate("#empty").isVisible());
+  await press("Escape");
+  assert.equal(await locate("#position").textContent(), "173 / 173");
+
+  const duplicates = sample(120);
+  for (const [i, record] of [[3, 8], [7, 9], [103, 10]]) {
+    Object.assign(duplicates.rows[i], {
+      left: null, right: { record, values: ["SO-240112", "02", "书签", "杭州", "1", "3.00", "已付"] },
+      issue: "匹配键重复",
+    });
+  }
+  await open(duplicates, "duplicates");
+  await query.fill("SO-240112 匹配键重复");
+  await press("Shift+Enter");
+  assert.equal(await locate("#to").textContent(), "#10");
+  await click(".category.Conflict");
+  await click(".category.all");
+  assert.equal(await locate("#hit").textContent(), "3 / 3");
+  await press("Escape");
+  assert.equal(await locate("#position").textContent(), "104 / 120");
+  assert.equal(await locate("#to").textContent(), "#10");
+  await click(".category.Conflict");
+  await click(".category.all");
+  assert.equal(await locate("#to").textContent(), "#10");
+  assert.equal(await locate("#pages").inputValue(), "3");
 
   const full = sample(5000);
   full.total = 52000;
@@ -96,12 +164,30 @@ try {
   assert.equal(await locate(".data-row").count(), 50);
   await locate("#query").fill("SO-245107");
   assert.equal(await locate(".data-row").count(), 1);
+  await page.setViewportSize({ width: 320, height: 650 });
+  await query.fill("杭州");
+  assert.equal(await locate("#hit").textContent(), "5,000 / 5,000");
+  assert.ok((await query.boundingBox()).width >= 90);
+  const selectBox = await locate("#pages").boundingBox();
+  assert.ok(selectBox.x + selectBox.width <= (await locate("#next-page").boundingBox()).x);
+  await snapshot("find-320");
+  await press("Enter");
+  assert.equal(await locate("#hit").textContent(), "1 / 5,000");
+  assert.ok(await focused("#query"));
+  assert.equal(await locate("#sheet").isVisible(), false);
+  await click(".data-row[aria-pressed=true]");
+  await click("#next");
+  await press("Escape");
+  await locate("#sheet").waitFor({ state: "hidden" });
+  await page.waitForSelector(".data-row[aria-pressed=true]:focus");
+  assert.equal(await locate("#hit").textContent(), "2 / 5,000");
+  await page.setViewportSize({ width: 1240, height: 700 });
 
   const unsafe = '</script><img src="https://example.invalid/">\u0000\n$&\n<script>window.X = true</script>';
   const wide = sample(1);
   wide.headers.push(...Array.from({ length: 400 }, (_, i) => String(i)));
   wide.rows[0].left.values[0] = unsafe + "\n".repeat(50);
-  wide.rows[0].right.values[2] = "中".repeat(40_000);
+  wide.rows[0].right.values[2] = "中".repeat(40_000) + "末尾";
   wide.scope = "Changed";
   await open(wide, "wide");
   assert.equal(await locate(".category").count(), 1);
@@ -111,10 +197,22 @@ try {
   assert.equal(await page.evaluate(() => typeof window.X), "undefined");
   assert.ok((await locate("#fields").textContent()).includes(unsafe));
   await click(".expand");
-  assert.equal((await locate(".raw").inputValue()).length, 40_000);
+  assert.equal((await locate(".raw").inputValue()).length, 40_002);
+  await query.fill("末尾");
+  assert.equal(await locate("#hit").textContent(), "1 / 1");
+  assert.ok(await locate(".raw").isVisible());
+  await press("Escape");
   await click(".expand");
+  await click("#changes-only");
+  await query.fill("末尾");
+  assert.match(await locate("#field-count").textContent(), /搜索范围包含未显示的列/);
+  await press("Escape");
+  await click("#changes-only");
   assert.equal(await locate("#fields tr").count(), 64);
   await click("#field-next");
+  assert.equal(await locate("#field-range").textContent(), "字段 65–128 / 407");
+  await query.fill("unavailable");
+  await press("Escape");
   assert.equal(await locate("#field-range").textContent(), "字段 65–128 / 407");
   await click("#field-prev");
   assert.equal(await locate("#field-range").textContent(), "字段 1–64 / 407");

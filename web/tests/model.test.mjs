@@ -38,6 +38,22 @@ test("searches only embedded data even if the source summary covers many more ro
   assert.equal(createFilter(report)(null, "").all, 4);
 });
 
+test("keeps the exact duplicate or advances from it and wraps once", () => {
+  const report = sample(150);
+  const duplicate = report.rows[119];
+  duplicate.left.values = [...report.rows[3].left.values];
+  const filter = createFilter(report);
+  const narrowed = filter("Conflict", "SO-240111", duplicate);
+  assert.equal(narrowed.matches.length, 2);
+  assert.equal(narrowed.matches[narrowed.selected], duplicate);
+  assert.equal(filter(null, "", duplicate).selected, 119);
+  const forward = filter("Added", "", duplicate);
+  assert.equal(forward.matches[forward.selected], report.rows[121]);
+  const wrapped = filter(null, "SO-240108", duplicate);
+  assert.equal(wrapped.matches[wrapped.selected], report.rows[0]);
+  assert.equal(filter("Changed", "no match", duplicate).selected, 0);
+});
+
 test("displays extra and absent fields without treating them as empty strings", () => {
   const report = sample();
   assert.equal(cell(null, 3), "—");

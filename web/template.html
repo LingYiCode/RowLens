@@ -41,12 +41,18 @@
           <h2>差异记录</h2>
           <span id="matched" role="status"></span>
         </div>
-        <div class="search">
+        <div class="search" role="search" aria-label="搜索报告">
           <span data-icon="search"></span>
           <input type="search" id="query" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="300"
+                 aria-controls="records" aria-keyshortcuts="/ Control+F Meta+F" enterkeyhint="search"
                  aria-label="在报告中搜索主键、字段值或记录号" placeholder="搜索主键、字段值、记录号">
           <kbd>/</kbd>
-          <button id="clear" type="button" aria-label="清除搜索" title="清除搜索" hidden><span data-icon="close"></span></button>
+          <div id="find" hidden>
+            <span id="hit" role="status" aria-atomic="true"></span>
+            <button type="button" id="find-prev" aria-label="上一条匹配记录" title="上一条匹配记录 (Shift+Enter)"><span data-icon="up"></span></button>
+            <button type="button" id="find-next" aria-label="下一条匹配记录" title="下一条匹配记录 (Enter)"><span data-icon="down"></span></button>
+            <button id="clear" type="button" aria-label="清除搜索" title="清除搜索 (Esc)"><span data-icon="close"></span></button>
+          </div>
         </div>
       </div>
       <div class="grid-head list-grid"><span>类型</span><span id="key-heading">主键</span><span>差异摘要</span></div>
@@ -120,7 +126,9 @@
     <p>本报告包含导出的字段值。在发送给其他人之前，请确认其中没有敏感信息。</p>
     <h3>键盘操作</h3>
     <dl>
-      <div><dt>搜索报告</dt><dd><kbd>/</kbd></dd></div>
+      <div><dt>搜索报告</dt><dd><kbd>/</kbd> 或 <kbd>Ctrl / ⌘ + F</kbd></dd></div>
+      <div><dt>搜索框内下一条</dt><dd><kbd>Enter</kbd> 或 <kbd>F3</kbd></dd></div>
+      <div><dt>搜索框内上一条</dt><dd><kbd>Shift + Enter</kbd></dd></div>
       <div><dt>切换记录</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd></div>
       <div><dt>翻页</dt><dd><kbd>Page Up</kbd> <kbd>Page Down</kbd></dd></div>
       <div><dt>第一条或最后一条</dt><dd><kbd>Home</kbd> <kbd>End</kbd></dd></div>

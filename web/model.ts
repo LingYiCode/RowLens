@@ -119,20 +119,27 @@ function searchableText(row: Difference): string {
 // refer to the embedded rows, never to records omitted from a limited report.
 export function createFilter(report: Report) {
   const text = new Array<string>(report.rows.length);
-  return (scope: Scope, query: string) => {
+  return (scope: Scope, query: string, anchor?: Difference) => {
     const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
     const counts = { Changed: 0, Added: 0, Removed: 0, Conflict: 0 };
     const matches: Difference[] = [];
     let all = 0;
+    let reachedAnchor = !anchor;
+    let selected = -1;
     report.rows.forEach((row, index) => {
+      // Duplicate keys can even have identical values. Follow the exact source
+      // row, or the first match after it, wrapping once at the end.
+      if (row === anchor) reachedAnchor = true;
       if (terms.length > 0) {
         const haystack = text[index] ??= searchableText(row);
         if (!terms.every(term => haystack.includes(term))) return;
       }
       all++;
       counts[row.kind]++;
-      if (scope === null || scope === row.kind) matches.push(row);
+      if (scope !== null && scope !== row.kind) return;
+      if (reachedAnchor && selected < 0) selected = matches.length;
+      matches.push(row);
     });
-    return { matches, counts, all };
+    return { matches, counts, all, selected: Math.max(0, selected) };
   };
 }

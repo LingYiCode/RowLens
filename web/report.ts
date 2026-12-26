@@ -138,6 +138,9 @@ function start(report: Report) {
   let scope = report.scope;
   let matches: Difference[] = [];
   let selected = 0;
+  let anchor: Difference | undefined;
+  let appliedQuery = "";
+  let composing = false;
   let columnStart = 0;
 
   text("#before", num(report.summary.left_rows));
@@ -199,16 +202,37 @@ function start(report: Report) {
     text("#field-range", `字段 ${num(range.start + 1)}–${num(range.end)} / ${num(range.count)}`);
     button("field-prev").disabled = range.start === 0;
     button("field-next").disabled = range.end === range.count;
+    describeFields(row);
+  }
+
+  function describeFields(row: Difference) {
+    const filtered = row.kind === "Changed" && changesOnly.checked;
+    const partial = filtered || !get("#field-pages").hidden;
+    const explanation = {
+      Added: "仅在新表中出现", Removed: "仅在原表中出现",
+      Changed: `${num(row.changed.length)} 个字段有变化`, Conflict: "此记录未自动配对",
+    };
+    text("#field-count", partial && appliedQuery.trim() ? "搜索范围包含未显示的列" : explanation[row.kind]);
   }
 
   function renderDetail() {
     const row = matches[selected];
     button("previous").disabled = selected === 0;
     button("next").disabled = selected >= matches.length - 1;
-    text("#position", row ? `${num(selected + 1)} / ${num(matches.length)}` : "");
+    const position = `${num(row ? selected + 1 : 0)} / ${num(matches.length)}`;
+    text("#position", row ? position : "");
+    text("#hit", position);
+    button("find-prev").disabled = button("find-next").disabled = matches.length < 2;
     get("#placeholder").hidden = !!row;
     get("#detail").hidden = !row;
     if (!row) return;
+    // Keep the field page, scroll position and expanded values when filtering
+    // to the same record, even across an empty intermediate search.
+    if (row === anchor) {
+      describeFields(row);
+      return;
+    }
+    anchor = row;
 
     get("#kind").replaceChildren(badge(row.kind));
     text("#key-value", keyText(row, keys));
@@ -217,11 +241,6 @@ function start(report: Report) {
     text("#from", row.left ? `#${num(row.left.record)}` : "—");
     text("#to", row.right ? `#${num(row.right.record)}` : "—");
     get("#changes-filter").hidden = row.kind !== "Changed";
-    const explanation = {
-      Added: "仅在新表中出现", Removed: "仅在原表中出现",
-      Changed: `${num(row.changed.length)} 个字段有变化`, Conflict: "此记录未自动配对",
-    };
-    text("#field-count", explanation[row.kind]);
     columnStart = 0;
     renderFields();
   }
@@ -264,7 +283,8 @@ function start(report: Report) {
     }
     records.replaceChildren(fragment);
     records.scrollTop = 0;
-    text("#range", range.end ? `${num(range.start + 1)}–${num(range.end)}，共 ${num(matches.length)} 条` : "0 条");
+    text("#range", range.end ? `${num(range.start + 1)}–${num(range.end)} ` : "0 条");
+    if (range.end) get("#range").append(el("span", "", `共 ${num(matches.length)} 条`));
     pages.replaceChildren();
     for (let page = 1; page <= range.pages; page++) {
       pages.add(new Option(`${page} / ${range.pages}`, String(page)));
@@ -277,18 +297,20 @@ function start(report: Report) {
     updateSelection(focus);
   }
 
-  function refresh() {
-    const result = filter(scope, query.value);
+  function refresh(focus = false) {
+    appliedQuery = query.value;
+    const result = filter(scope, appliedQuery, anchor);
     matches = result.matches;
-    selected = 0;
+    selected = result.selected;
     for (const [kind, tab] of categories) {
       tab.setAttribute("aria-pressed", String(scope === kind));
       tab.querySelector(".count")!.textContent = num(kind ? result.counts[kind] : result.all);
     }
-    button("clear").hidden = !query.value;
-    get(".search kbd").hidden = !button("clear").hidden;
+    get("#find").hidden = !appliedQuery;
+    get(".search kbd").hidden = !!appliedQuery;
+    get(".toolbar").classList.toggle("searching", !!appliedQuery);
     text("#matched", num(matches.length) + " 条");
-    renderPage();
+    renderPage(focus);
   }
 
   function move(to: number, focus = false) {
@@ -299,6 +321,13 @@ function start(report: Report) {
     else renderPage(focus);
   }
   const page = (delta: number) => (Math.floor(selected / PAGE_SIZE) + delta) * PAGE_SIZE;
+  function findStep(delta: number) {
+    if (matches.length > 1) {
+      move((selected + delta + matches.length) % matches.length, records.contains(document.activeElement));
+    }
+  }
+  button("find-prev").onclick = () => findStep(-1);
+  button("find-next").onclick = () => findStep(1);
   button("previous").onclick = () => move(selected - 1);
   button("next").onclick = () => move(selected + 1);
   button("prev-page").onclick = () => move(page(-1));
@@ -308,6 +337,9 @@ function start(report: Report) {
   button("field-prev").onclick = () => { columnStart -= FIELD_PAGE_SIZE; renderFields(); };
   button("field-next").onclick = () => { columnStart += FIELD_PAGE_SIZE; renderFields(); };
   button("back").onclick = () => sheet.close();
+  sheet.onclose = () => {
+    records.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus({ preventScroll: true });
+  };
   button("help").onclick = () => guide.showModal();
   get("#guide button").onclick = () => guide.close();
   button("reset").onclick = () => {
@@ -317,22 +349,50 @@ function start(report: Report) {
     refresh();
   };
   button("clear").onclick = () => { query.value = ""; query.focus(); refresh(); };
-  query.oninput = refresh;
+  query.addEventListener("compositionstart", () => { composing = true; });
+  query.addEventListener("compositionend", () => {
+    composing = false;
+    if (query.value !== appliedQuery) refresh();
+  });
+  query.addEventListener("input", e => {
+    if (!composing && !(e instanceof InputEvent && e.isComposing) && query.value !== appliedQuery) refresh();
+  });
 
   document.addEventListener("keydown", e => {
-    if (e.isComposing || e.altKey || e.metaKey || e.ctrlKey || guide.open) return;
-    if (e.target === query) {
-      if (e.key === "Escape") {
+    if (composing || e.isComposing || e.keyCode === 229 || e.altKey || guide.open) return;
+    if (e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
+    if (e.metaKey || e.ctrlKey) {
+      if (!sheet.open && !e.shiftKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
-        if (query.value) button("clear").click();
-        else query.blur();
-      } else if (e.key === "Enter" || e.key === "ArrowDown") {
+        query.focus();
+        query.select();
+      }
+      return;
+    }
+    if (!sheet.open && (e.key === "F3" || (e.target === query && e.key === "Enter")) && appliedQuery.trim()) {
+      e.preventDefault();
+      findStep(e.shiftKey ? -1 : 1);
+      return;
+    }
+    if (!sheet.open && e.key === "Escape" && (appliedQuery || (e.target === query && matches.length))) {
+      e.preventDefault();
+      query.value = "";
+      refresh(true);
+      if (!matches.length) query.focus();
+      return;
+    }
+    if (e.key === "Escape" && !sheet.open && scope !== report.scope) {
+      e.preventDefault();
+      button("reset").click();
+      return;
+    }
+    if (e.target === query) {
+      if (e.key === "Enter" || e.key === "ArrowDown") {
         e.preventDefault();
         move(selected, true);
       }
       return;
     }
-    if (e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
     if (e.key === "/" && !sheet.open) {
       e.preventDefault();
       query.focus();
@@ -342,11 +402,6 @@ function start(report: Report) {
     if (e.key === "?" && !sheet.open) {
       e.preventDefault();
       guide.showModal();
-      return;
-    }
-    if (e.key === "Escape" && !sheet.open && (query.value || scope !== report.scope)) {
-      e.preventDefault();
-      button("reset").click();
       return;
     }
     const target = new Map([
