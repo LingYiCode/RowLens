@@ -1,7 +1,7 @@
 import {
   type Difference, type Kind, type Report, type Scope, type SourceRow,
   FIELD_PAGE_SIZE, PAGE_SIZE, cell, clip, columnLabel, createFilter,
-  fieldPage, keyPositions, keyText, kinds, labels, pageRange, parseReport,
+  fieldPage, firstDifference, keyPositions, keyText, kinds, labels, pageRange, parseReport,
 } from "./model.ts";
 
 const paths = {
@@ -133,11 +133,13 @@ function summaryText(row: Difference, report: Report, nonKey: number): HTMLEleme
   return summary;
 }
 
-function appendText(container: HTMLElement, raw: string, label: string) {
+function appendText(container: HTMLElement, raw: string, label: string, hint?: HTMLElement) {
   const preview = container.tagName === "TH" ? 48 : 160;
-  const value = el("bdi", "value", clip(raw, preview));
+  const snippet = clip(raw, preview);
+  const value = el("bdi", "value", snippet);
   container.append(value);
-  if (raw.length > preview) {
+  if (snippet !== raw) {
+    if (hint) hint.textContent = "仅预览前 " + preview + " 位";
     const expand = el("button", "expand", "展开全文");
     expand.setAttribute("aria-expanded", "false");
     expand.onclick = () => {
@@ -154,6 +156,7 @@ function appendText(container: HTMLElement, raw: string, label: string) {
       }
       expand.setAttribute("aria-expanded", String(open));
       expand.textContent = open ? "收起" : "展开全文";
+      if (hint) hint.hidden = open;
     };
     container.append(expand);
   } else if (!raw.trim()) {
@@ -186,6 +189,7 @@ function start(report: Report) {
   const inspector = get("#inspector");
   const sheet = get<HTMLDialogElement>("#sheet");
   const guide = get<HTMLDialogElement>("#guide");
+  const difference = get<HTMLDialogElement>("#difference");
   const nav = get("#filters");
   const categories = new Map<Scope, HTMLButtonElement>();
   let scope = report.scope;
@@ -248,6 +252,49 @@ function start(report: Report) {
     }
   }
 
+  function compareField(label: string, a: string, b: string, trigger: HTMLButtonElement) {
+    const change = firstDifference(a, b);
+    if (!change) return;
+    const opener = document.activeElement === fieldQuery ? fieldQuery : trigger;
+    const name = get("#difference-name");
+    const context = get("#difference-context");
+    const values = get("#difference-values");
+    appendText(name, label, "字段名原文");
+    text("#difference-position", "第 " + num(change.position) + " 位");
+    change.sides.forEach(({ marker, code, suffix }, side) => {
+      const source = side ? "新表" : "原表";
+      const tone = side ? "after" : "before";
+      const line = el("div", "excerpt");
+      const phrase = el("div");
+      phrase.append(el("bdi", "", change.prefix), el("mark", tone, marker), el("bdi", "", suffix));
+      line.append(el("span", tone, source), phrase, el("code", "", code));
+      context.append(line);
+
+      const heading = el("div", "source");
+      const hint = el("small");
+      heading.append(el("strong", tone, (side ? "B　" : "A　") + source), hint);
+      const value = el("div", "source-value");
+      const raw = side ? b : a;
+      if (raw) appendText(value, raw, source + "原文", hint);
+      else value.append(el("span", "absent", "空值"));
+      values.append(heading, value);
+    });
+    const close = () => {
+      difference.close();
+      // Release any expanded textareas and restore the field even if the
+      // viewport crossed the mobile breakpoint while the dialog was open.
+      name.replaceChildren();
+      context.replaceChildren();
+      values.replaceChildren();
+      if (mobile.matches) showSheet();
+      opener.focus({ preventScroll: true });
+    };
+    difference.oncancel = e => { e.preventDefault(); close(); };
+    get("#difference header button").onclick = close;
+    difference.showModal();
+    difference.scrollTop = 0;
+  }
+
   function renderFields(page?: number) {
     const row = matches[selected]!;
     const range = fieldPage(report, row, changesOnly.checked, page ?? 0, fieldName,
@@ -270,8 +317,19 @@ function start(report: Report) {
         key.append(icon("key"), el("span", "sr-only", "主键 "));
         name.append(key);
       }
-      if (changed.has(i)) name.append(el("span", "sr-only", "已修改 "));
-      appendText(name, label, "字段名原文");
+      const a = row.left?.values[i];
+      const b = row.right?.values[i];
+      if (changed.has(i) && a !== undefined && b !== undefined) {
+        const open = el("button", "compare");
+        const short = label.length <= 48;
+        if (!short) appendText(name, label, "字段名原文");
+        open.append(el("bdi", "value", short ? label : "定位差异"), icon("right"));
+        open.title = "查看首处不同";
+        open.setAttribute("aria-label", "已修改 " + clip(label, 48) + "，查看首处不同");
+        open.setAttribute("aria-haspopup", "dialog");
+        open.onclick = () => compareField(label, a, b, open);
+        name.append(open);
+      } else appendText(name, label, "字段名原文");
       tr.append(name, renderValue(row.left, i), renderValue(row.right, i));
       fragment.append(tr);
     }
@@ -490,11 +548,14 @@ function start(report: Report) {
   });
 
   document.addEventListener("keydown", e => {
-    if (composing || e.isComposing || e.keyCode === 229 || e.altKey || guide.open) return;
+    if (composing || e.isComposing || e.keyCode === 229 || e.altKey || guide.open || difference.open) return;
     if (e.target instanceof HTMLTextAreaElement ||
         (e.target instanceof HTMLSelectElement && !e.ctrlKey && !e.metaKey)) return;
     if (e.metaKey || e.ctrlKey) {
-      if (e.shiftKey && e.key.toLowerCase() === "f" && matches.length) {
+      if (e.target === fieldQuery && e.key === "Enter" && fieldCount === 1) {
+        e.preventDefault();
+        fields.querySelector<HTMLButtonElement>(".compare")?.click();
+      } else if (e.shiftKey && e.key.toLowerCase() === "f" && matches.length) {
         e.preventDefault();
         fieldSearch(true);
       } else if (!sheet.open && !e.shiftKey && e.key.toLowerCase() === "f") {

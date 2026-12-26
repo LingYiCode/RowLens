@@ -139,6 +139,18 @@
   </main>
 
   <dialog id="sheet" aria-label="字段对照"></dialog>
+  <dialog id="difference" aria-labelledby="difference-title difference-name" aria-describedby="difference-position">
+    <header>
+      <h2 id="difference-title">字段详情</h2>
+      <button type="button" aria-label="关闭字段详情" class="square"><span data-icon="close"></span></button>
+    </header>
+    <div id="difference-name"></div>
+    <div class="difference-card">
+      <div><strong>首处不同</strong><span id="difference-position" title="从 1 开始，按 Unicode 码点计数"></span></div>
+      <div id="difference-context"></div>
+    </div>
+    <div id="difference-values"></div>
+  </dialog>
   <dialog id="guide" aria-labelledby="guide-title">
     <header>
       <h2 id="guide-title">阅读报告</h2>
@@ -146,6 +158,7 @@
     </header>
     <p>全量统计包含两张原始表中的全部数据记录。分类和搜索只针对本报告中实际收录的差异。多个关键词用空格分隔，需同时匹配。</p>
     <p>按字段名筛选只影响右侧显示。搜索记录仍包含未显示字段的值。筛选字段时按 ↑ ↓ 切换记录，按回车返回列表并保留筛选。</p>
+    <p>点击变更列的字段名，查看首处不同。位置从 1 开始，按 Unicode 码点计数。组合符和换行符分别计数，U+ 后的数字标明具体码点。</p>
     <p>记录号从表头 1 开始，带换行的字段仍属于同一条记录。待确认按每条来源记录计数。空值、缺少字段和另一侧无记录（—）有不同含义。</p>
     <p>本报告包含导出的字段值。在发送给其他人之前，请确认其中没有敏感信息。</p>
     <h3>键盘操作</h3>
@@ -154,6 +167,7 @@
       <div><dt>搜索框内下一条</dt><dd><kbd>Enter</kbd> 或 <kbd>F3</kbd></dd></div>
       <div><dt>搜索框内上一条</dt><dd><kbd>Shift + Enter</kbd></dd></div>
       <div><dt>筛选字段</dt><dd><kbd>Ctrl / ⌘ + Shift + F</kbd></dd></div>
+      <div><dt>筛选到一列变更时查看差异</dt><dd><kbd>Ctrl / ⌘ + Enter</kbd></dd></div>
       <div><dt>切换记录</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd></div>
       <div><dt>翻页</dt><dd><kbd>Page Up</kbd> <kbd>Page Down</kbd></dd></div>
       <div><dt>第一条或最后一条</dt><dd><kbd>Home</kbd> <kbd>End</kbd></dd></div>

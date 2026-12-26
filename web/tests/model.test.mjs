@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  cell, clip, columnLabel, createFilter, fieldPage, keyPositions, keyText,
+  cell, clip, columnLabel, createFilter, fieldPage, firstDifference, keyPositions, keyText,
   pageRange, parseReport,
 } from "../model.ts";
 import { sample } from "./fixture.mjs";
+import differences from "../../tests/fixtures/field_differences.json" with { type: "json" };
 
 test("reads versioned exports and rejects unknown data versions", () => {
   const report = sample();
@@ -96,10 +97,32 @@ test("filters original column names, intersects changes and restores the field p
   assert.deepEqual(fieldPage(extra, extra.rows[3], false, 0, "额外字段").indexes, [7]);
 });
 
-test("limits previews without leaving a dangling high surrogate", () => {
-  assert.equal(clip("甲🔍乙", 2), "甲…");
-  assert.equal(clip("甲🔍乙", 3), "甲🔍…");
+test("limits previews in code points without leaving a dangling high surrogate", () => {
+  assert.equal(clip("甲🔍乙", 1), "甲…");
+  assert.equal(clip("甲🔍乙", 2), "甲🔍…");
+  assert.equal(clip("甲🔍乙", 3), "甲🔍乙");
   assert.equal(clip("甲🔍乙", 4), "甲🔍乙");
+});
+
+test("locates the same Unicode positions and markers as the desktop", () => {
+  for (const { a, b, at, markers, codes } of differences) {
+    const change = firstDifference(a, b);
+    assert.equal(change?.position ?? null, at);
+    if (change) {
+      assert.deepEqual(change.sides.map(side => side.marker), markers);
+      assert.deepEqual(change.sides.map(side => side.code), codes);
+    }
+  }
+  assert.equal(firstDifference(undefined, "0"), null);
+});
+
+test("bounds excerpts at both ends of near-4 MiB values including emoji", () => {
+  const prefix = "📦".repeat(1_048_510) + "文字";
+  const change = firstDifference(prefix + "😀", prefix + "😃\r\n后续内容📦📦文字");
+  assert.equal(change.position, 1_048_513);
+  assert.equal(change.prefix, "…📦📦📦📦文字");
+  assert.equal(change.sides[0].marker, "😀");
+  assert.equal(change.sides[1].suffix, "··后续内容📦📦…");
 });
 
 test("supports empty results and partially filled last pages", () => {

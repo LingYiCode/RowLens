@@ -1,39 +1,97 @@
 # 大表对账实测与复现
 
-在一台 Core i5-11400H 电脑上，Windows 版行鉴用 **167.897 秒**完成 7,600 万条输入记录的对账，观测到的进程峰值工作集为 **44.8 MiB**。这组数据在归并时需要二十多 GB 临时空间。运行前请先为临时文件选好磁盘。
+在同一台 Windows 电脑上比较两份合计 **17.50 GB、7,600 万条记录**的合成订单，候选引擎用时中位数 **57.23 秒**，临时文件峰值采样中位数 **1.95 GB**，峰值工作集中位数 **44.86 MiB**。这组样本包含大量重复文本，且两个输入各自有序。难压缩、乱序或差异很多时，收益会小得多。
 
 ## 17.50 GB，22 列，5 列组合键
 
-[一个真实的 CSV 对账需求](https://github.com/aswinkarthik/csvdiff/issues/65)提到，用户在 Windows 11 上比较两张 22 列大表时遇到内存分配失败。我们按该问题的文件规模、行数和键位置[生成了合成数据](../examples/generate_large.rs)。原始业务数据和机器配置未知，无法据此比较两个工具的速度。
+[一位 Windows 用户](https://github.com/aswinkarthik/csvdiff/issues/65)比较两张大表时遭遇内存分配失败。我们按该需求的文件长度、行数和键位置[生成合成数据](../examples/generate_large.rs)。原始数据与设备未知，以下只比较行鉴的不同版本。
 
-| 输入 | 数据行数 | 文件长度（含表头） | 顺序 |
+| 输入 | 数据行数 | 文件长度（含表头） | 键顺序 |
 | --- | ---: | ---: | --- |
-| before.csv | 35,000,000 | 8,000,000,150 字节 | 键升序 |
-| after.csv | 41,000,000 | 9,500,000,150 字节 | 键降序 |
+| before.csv | 35,000,000 | 8,000,000,150 字节 | 升序 |
+| after.csv | 41,000,000 | 9,500,000,150 字节 | 降序 |
 
-组合键按 `store`、`day`、`region`、`batch`、`slot` 的顺序匹配，对应从 0 开始的第 0、6、1、13、18 列。每 100 条原表记录中有一条金额修改，新表另有 600 万条新增。预期汇总如下。
+组合键按 `store`、`day`、`region`、`batch`、`slot` 顺序匹配，对应零基列号 0、6、1、13、18。每 100 条原表记录中修改一条金额，新表另有 600 万条新增。每轮均核对以下汇总、退出码 0、输入修改时间不变和临时目录清空。
 
 ```json
 {"left_rows":35000000,"right_rows":41000000,"added":6000000,"removed":0,"changed":350000,"conflicts":0,"unchanged":34650000}
 ```
 
-测量范围从启动命令行程序到退出，包含解析、排序、归并、生成差异索引和清理。各次均使用默认 48 MiB 排序预算，只输出 JSON 汇总。生成样本、绘制界面和导出明细另计。
+### Windows 原生交错对照
 
-- **Windows 10 x64，19045。** 使用 [59947b2](https://github.com/LingYiCode/RowLens/commit/59947b2) 对应的 Windows 发布包。原生进程运行一次，汇总符合预期，退出后临时目录为空。PowerShell 用秒表计时，每 150 毫秒读取进程的 `PeakWorkingSet64`，观测最大值为 46,968,832 字节。
-- **Ubuntu 26.04，WSL2，DrvFS。** 在同一台电脑上从 Linux 访问 Windows 磁盘。旧版两次遇到内存分配错误，第二次定位到归并临时文件的 128 KiB 读取。[修复后](https://github.com/LingYiCode/RowLens/commit/8d228ac)再次运行，7 次同类读取返回 `ENOMEM`，全部恢复。汇总与 Windows 一致，退出码为 0，临时目录已清空。GNU time 记录耗时 **675.32 秒**，峰值 RSS **45,124 KiB**。本次启用了 `strace` 跟踪文件读写，计时包含跟踪开销，不能直接与原生运行比较速度。
+Windows 10 x64 19045，Core i5-11400H，系统可见内存 15.85 GiB。输入在 NTFS 压缩目录，临时目录在同一卷且未压缩。用同一份输入交替执行公开版和候选版各三次，未主动清空系统缓存。使用默认 48 MiB 排序预算，只输出 JSON。计时从启动 CLI 到退出，含解析、排序、归并、结果索引与清理，生成样本、桌面绘制及导出另计。
 
-两个环境都使用 NTFS 压缩目录存放输入，临时目录未压缩。样本含大量重复填充字符，文件的逻辑长度可能明显大于实际占用。工作集、Linux 峰值驻留内存和排序预算口径不同，均不能代表操作系统缓存或桌面程序的全部内存需求。
+| Windows x64 MSVC 构建 | 三轮实际耗时（秒） | 耗时中位数 | 进程 CPU 时间中位数 | 峰值工作集中位数 | 临时峰值采样中位数 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| [v0.2.0 · 2a70ebe](https://github.com/LingYiCode/RowLens/commit/2a70ebe) | 158.810、119.991、122.756 | 122.756 秒 | 68.594 秒 | 44.82 MiB | 23.079 GB |
+| [候选 · 0b14afe](https://github.com/LingYiCode/RowLens/commit/0b14afe5cc414057388c5172a836c2a41fd0a954) | 57.232、59.737、53.911 | 57.232 秒 | 47.891 秒 | 44.86 MiB | 1.946 GB |
 
-## 临时磁盘与内存
+本例耗时中位数减少 53.4%，临时峰值采样中位数减少 91.6%。PowerShell 每等待 150 毫秒读取一次 `PeakWorkingSet64`，并累计当时仍存在的临时文件逻辑长度。三次目录峰值分别为 23.082、23.079、23.070 GB 和 1.946、1.946、1.940 GB。短时峰值可能漏采。工作集不包含系统的全部文件缓存，文件长度也可能与磁盘实际分配量不同。GB 用十进制，MiB 和 GiB 用二进制。
 
-- 引擎分段排序后归并，另存差异及分页索引。每 10 秒抽样统计临时目录中的文件长度总和，Windows 全程最高样本为 21.15 GB，WSL2 归并阶段最高样本为 22.94 GB。短时峰值可能更高。
-- 复现这组大表时，建议先为临时文件留出 **30 GB**。若还要在同一磁盘生成两份输入，建议开始时至少有 **50 GB** 可用，另计编译、导出和其他程序需要的空间。长键、短行、大量重复键或差异会改变占用，请按自己的样本试跑。
-- 在桌面设置中选择临时文件位置，或用 `--temp-dir` 指定已存在且仅供可信用户访问的目录。正常退出或取消会清理索引，生成的输入和成功导出的文件由使用者保留。
-- `--memory-mib` 控制排序缓冲。减小预算会增加分段和归并次数。单条 CSV 逻辑记录上限为 4 MiB，字段数上限为 16,384。本文文件大小按十进制 GB 计算，内存按 1 MiB = 1,048,576 字节计算。
+<details>
+<summary>构建与归档校验</summary>
+
+两次 CI 都使用 `windows-2025`、`x86_64-pc-windows-msvc`、Rust 1.101.0 和 `cargo +stable build --locked --release --bins`。两个 CLI 均显示 `0.2.0`，请用提交和 SHA-256 区分。以下 ZIP 指可分发的 `RowLens-v0.2.0-windows-x64.zip`，实验 CI 另有外层下载容器。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| [公开版 ZIP](https://github.com/LingYiCode/RowLens/actions/runs/51993975247/job/160758452450) | `fc496551b5e9caeb798724c11a0bafbc22ff0c621307c2ee386132f13ff342e8` |
+| 公开版 `rowlens.exe` | `ec78e2150a5ae432e0315eabdbd4e2be4464b6c54e4dd26afe142d1c39a76d06` |
+| [候选 ZIP](https://github.com/LingYiCode/RowLens/actions/runs/51995634677/job/160763719508) | `4bd81718e32bea84407ef26d3e54caa5e5f322facf09b51e4937b176625134c8` |
+| 候选 `rowlens.exe` | `6a12d91477961a8555d325f77078fbacc48ac377421c95f1c1178c5355da474d` |
+
+</details>
+
+### 跨环境复核
+
+在同一台电脑、同一份 NTFS 输入上另测了[引擎提交 66fd3b3](https://github.com/LingYiCode/RowLens/commit/66fd3b3) 的两个纯 CLI 构建，各运行一次。构建目标、系统调用和采样方式不同，请分别解读。
+
+| 平台和 Rust 目标 | 实际耗时 | 峰值内存 | 临时目录最高采样 |
+| --- | ---: | ---: | ---: |
+| Windows 原生，Linux 交叉编译 `x86_64-pc-windows-gnu` | 55.353 秒 | 工作集 45.65 MiB | 1.924 GB |
+| Ubuntu 26.04.1 WSL2，`x86_64-unknown-linux-gnu` | 202.288 秒 | RSS 45,340 KiB | 1.946 GB |
+
+WSL2 可见内存 7.68 GiB，内核 6.18.58.1，通过 DrvFS 访问 NTFS 输入和临时目录。Python 用 `wait4` 读取峰值 RSS，每等待 750 毫秒统计一次临时文件长度，共 170 个有效样本，未启用 `strace`。
+
+## 为什么占用会变
+
+- 旧版这组数据的排序文件共约 21.154 GB，包含行值、组合键、来源和长度信息。另有约 1.953 GB 的差异及索引。输入、临时数据和导出文件需要分别留空间。
+- 候选版在分段的首、中、尾抽样。可压缩时使用最多 64 KiB 的 LZ4 块，节省不足约 12.5% 的块原样保存。高熵段可直接顺序读写。两条路径均校验完整性，对账仍逐值精确比较。
+- 已排序区间完全分开时可直接顺读，减少中间归并。分段耗尽并通过校验后，先关句柄再删除该临时文件。差异与分页索引保持可随机读取，直到结果关闭。全量变化或重复键很多时，结果本身可能占满大半空间。
+- `--memory-mib` 控制排序缓冲，另需解析、当前记录和 I/O 缓冲。单条 CSV 逻辑记录上限为 4 MiB，字段数上限为 16,384。减小排序预算可能增加归并次数。
+
+### 本地快盘的反例
+
+同机 WSL2 ext4，输入和临时目录都在 Linux 文件系统中。比较与 v0.2.0 同一引擎的旧版和 66fd3b3 的 Linux release CLI，各四轮，逐轮对调先后顺序，表中为实际耗时和临时峰值采样的中位数。目录每等待约 4 毫秒扫描一次。短任务会受缓存和后台负载影响。
+
+| 合成输入 | 旧版 → 候选耗时 | 旧版 → 候选临时空间 |
+| --- | ---: | ---: |
+| 326.89 MB，中文、列序变化、重复键、空键和错列 | 1.346 → 1.581 秒 | 398.5 → 50.4 MB |
+| 316.80 MB，随机 Base64，乱序且全部变化 | 1.468 → 1.648 秒 | 692.7 → 694.7 MB |
+| 同样的随机输入，仅 55 条变化 | 1.176 → 1.151 秒 | 350.9 → 350.9 MB |
+
+中文样本以额外 CPU 时间换取了临时空间。随机样本走原样存储，两版的排序文件均为 350.90 MB，几 MB 的峰值差异受采样时刻影响。两端还单独逐字节核对了同一报告模板下的完整差异 CSV 和离线 HTML，结果一致。
 
 ## 复现步骤
 
-在仓库根目录运行，使用 Rust stable 和锁定依赖。以下命令采用 Cargo 默认输出目录。建议先用 **1** 个单位验证，实际生成 35,000 和 41,000 行。确认空间充足后，换一个空目录并把单位数改成 **1000**，即可生成完整样本。生成器拒绝覆盖已有文件。
+在仓库根目录使用锁定依赖。先用 1 个单位验证，应得到 6,000 条新增、350 条修改、34,650 条相同。完整实验改用新目录和 1000 个单位。生成器拒绝覆盖已有文件。若复测旧版，建议为临时目录预留 **30 GB**，连同两份输入至少留 **50 GB**，另计编译和导出。其他业务数据可先用小样本估算。`--temp-dir` 请指向已有的专用目录。正常取消会清理临时文件，强制终止或断电可能留下残余。
+
+### Windows PowerShell
+
+使用 NTFS 卷，先创建空的输入目录并启用压缩，临时目录保持未压缩。[测量脚本](../crates/reconcile/tools/measure_windows.ps1)会校验样本长度、分类统计、退出码和临时目录清理情况。短任务可能没有采到内存或磁盘数据，此时对应值为 null。
+
+```powershell
+cargo +stable build --locked --release --bins --example generate_large
+New-Item -ItemType Directory -Path bench/inputs,bench/scratch | Out-Null
+compact.exe /C /Q bench\inputs
+$units = 1
+.\target\release\examples\generate_large.exe bench/inputs $units
+.\crates\reconcile\tools\measure_windows.ps1 -Binary .\target\release\rowlens.exe -Inputs bench/inputs -Scratch bench/scratch -Units $units
+```
+
+复测已构建的两版程序时，在各自的目录中用 `Get-FileHash -Algorithm SHA256` 核对归档与 CLI，保留同一组输入，交替更换 `-Binary` 三轮。
+
+### Linux CLI
 
 ```sh
 cargo build --release --locked --no-default-features --bin rowlens --example generate_large
@@ -43,41 +101,35 @@ mkdir -p bench/scratch
   -k store -k day -k region -k batch -k slot --temp-dir bench/scratch --json
 ```
 
-Linux 使用 GNU time 的实际耗时和最大驻留集（KiB）。若要复现 WSL2 诊断，在上面命令的 `-v` 与 `./target/release/rowlens` 之间插入以下参数。跟踪日志可能包含本机文件路径，请勿公开上传。
+WSL2 跨文件系统复核时，将输入和临时路径换到前述 NTFS 卷并复用同一份文件。Windows GNU 交叉构建使用 MinGW-w64，并在 Cargo 命令中加入 `--target x86_64-pc-windows-gnu`。
+
+以下命令生成并验证上表三组快盘样本，需要 Python 3.9 或更高版本。将 JSON 汇总与对应目录下的 `expected.json` 比较。
+
+```sh
+python3 crates/reconcile/tools/generate.py bench/mixed --rows 650000 --width 22 --shuffle --reorder --conflicts
+python3 crates/reconcile/tools/generate_noise.py bench/random
+python3 crates/reconcile/tools/generate_noise.py bench/sparse --sparse
+./target/release/rowlens compare bench/mixed/left.csv bench/mixed/right.csv \
+  -k order_id -k line_no --temp-dir bench/scratch --json
+for sample in random sparse; do
+  ./target/release/rowlens compare "bench/$sample/before.csv" "bench/$sample/after.csv" \
+    -k id --temp-dir bench/scratch --json
+done
+```
+
+## 历史测量与故障诊断
+
+[v0.1.0](https://github.com/LingYiCode/RowLens/commit/59947b2) 的 Windows 原生单次耗时为 167.897 秒，峰值工作集 46,968,832 字节。旧版 WSL2 两次遇到分配失败，第二次定位到归并临时文件的 128 KiB 读取。[修复后](https://github.com/LingYiCode/RowLens/commit/8d228ac)七次同类 `ENOMEM` 均恢复，峰值 RSS 45,124 KiB，临时目录每 10 秒抽样最高 22.94 GB。该次 675.32 秒包含 `strace` 跟踪开销。
+
+可在 GNU time 的 `-v` 和 CLI 程序路径之间插入以下参数。跟踪日志可能包含本机路径，请勿公开上传。
 
 ```sh
 strace -f -y -qq -e trace=read,readv,write,writev,openat,pread64,pwrite64,lseek,fsync,fdatasync,close,statx -e status=failed -o bench/syscalls.log
 ```
 
-当单次读写明确返回 `OutOfMemory` 时，行鉴最多再试三次。128 KiB 的请求会依次缩小到 64、16、4 KiB，已经成功读写的字节不会重放。若仍然失败，建议将临时目录换到 Linux 本地文件系统后重试。
+单次读写明确返回 `OutOfMemory` 时，行鉴最多再试三次。128 KiB 的请求会依次缩小到 64、16、4 KiB，已经成功读写的字节不会重放。若仍然失败，建议改用 Linux 本地临时目录。
 
-Windows PowerShell 可用同一条 Cargo 构建命令，然后在仓库根目录生成样本并计时。
-
-```powershell
-New-Item -ItemType Directory -Path bench/scratch -Force | Out-Null
-.\target\release\examples\generate_large.exe bench/inputs 1
-$process = [Diagnostics.Process]::new()
-$process.StartInfo.FileName = (Resolve-Path .\target\release\rowlens.exe).Path
-$process.StartInfo.Arguments = 'compare bench/inputs/before.csv bench/inputs/after.csv -k store -k day -k region -k batch -k slot --temp-dir bench/scratch --json'
-$process.StartInfo.UseShellExecute = $false
-$peak = 0L
-$timer = [Diagnostics.Stopwatch]::StartNew()
-[void]$process.Start()
-while (-not $process.WaitForExit(150)) {
-    $process.Refresh()
-    if ($process.HasExited) { break }
-    $peak = [Math]::Max($peak, $process.PeakWorkingSet64)
-}
-$timer.Stop()
-if ($process.ExitCode -ne 0) { throw "RowLens exit $($process.ExitCode)" }
-$timer.Elapsed.TotalSeconds
-$peak
-$process.Dispose()
-```
-
-小样本应得到 6,000 条新增、350 条修改、34,650 条相同，删除和待确认均为 0。短于一次轮询的运行可能采不到工作集。使用发布包复测时，保留同一组输入并将可执行文件路径改为解压后的 `rowlens.exe`。
-
-## 1.76 GB 乱序与异常记录
+### 历史样本 · 1.76 GB 乱序与异常记录
 
 另一组样本使用 22 列、2 列组合键，包含 UTF-8 BOM、引号内换行、列序变化、重复键、空键和字段数错误。两张表共 7,035,000 行、1,760,183,781 字节。在同一台机器的 WSL2 ext4 文件系统上连续运行三次，输入、输出和临时目录均在 Linux 文件系统中。未手动清空系统缓存。
 

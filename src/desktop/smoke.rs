@@ -73,7 +73,8 @@ impl Desk {
             return;
         };
         let preferences = matches!(self.dialog, Some(Dialog::Preferences(_)));
-        if !r.painted.get() || self.dialog.is_some() && !preferences {
+        let field_detail = matches!(self.dialog, Some(Dialog::Field(_)));
+        if !r.painted.get() || self.dialog.is_some() && !preferences && !field_detail {
             cx.quit();
             return;
         }
@@ -168,6 +169,20 @@ impl Desk {
                 && self.settings.reduce_motion
                 && self.preferences.values.get().appearance == Appearance::System =>
             {
+                self.filter(Some(Kind::Changed), cx);
+            }
+            19 if r.kind == Some(Kind::Changed)
+                && let Some(index) = r.current().and_then(|row| row.changed.first()) =>
+            {
+                let field = r.field_name(*index);
+                self.open_fields(w, cx);
+                self.replace_text_in_range(None, &field, w, cx);
+                self.fields_key("enter", true, false, w, cx);
+            }
+            20 if field_detail && self.modal_focus.contains_focused(w, cx) => {
+                self.dismiss(w, cx);
+            }
+            21 if self.dialog.is_none() && self.field_query.focus.is_focused(w) => {
                 complete.set(true);
                 cx.quit();
             }

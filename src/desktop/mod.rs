@@ -1,6 +1,7 @@
 //! Native RowLens workspace. Views render only the current preview or result page.
 
 mod dialogs;
+mod field_detail;
 mod fields;
 mod icons;
 mod key_model;
@@ -207,14 +208,26 @@ impl Desk {
         .find(|name| font_names.iter().any(|f| f == name));
         // PingFang SC uses proportional digits. On macOS use the system
         // face for tabular figures and keep the preferred CJK fallback.
+        let mut fallbacks = Vec::new();
         let mut font = if cfg!(target_os = "macos") {
-            gpui::Font {
-                fallbacks: cjk.map(|name| gpui::FontFallbacks::from_fonts(vec![name.into()])),
-                ..Default::default()
-            }
+            fallbacks.extend(cjk.map(str::to_owned));
+            gpui::Font::default()
         } else {
             gpui::font(cjk.unwrap_or(".SystemUIFont"))
         };
+        for name in [
+            "Apple Color Emoji",
+            "Segoe UI Emoji",
+            "Noto Color Emoji",
+            "Noto Emoji",
+        ] {
+            if font_names.iter().any(|f| f == name) {
+                fallbacks.push(name.to_owned());
+            }
+        }
+        if !fallbacks.is_empty() {
+            font.fallbacks = Some(gpui::FontFallbacks::from_fonts(fallbacks));
+        }
         font.features = gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]));
         Self {
             theme: preferences

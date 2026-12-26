@@ -1,8 +1,10 @@
 //! Modal actions share a focus boundary, Escape handling, and a fixed title bar.
-use gpui::{ClipboardItem, Context, Div, FontWeight, Window, div, prelude::*, px};
+use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px};
 
 use super::{
-    Desk, icons as i,
+    Desk,
+    field_detail::FieldDetail,
+    icons as i,
     preferences::Storage,
     setup::delimiter_name,
     style::*,
@@ -14,7 +16,7 @@ pub(super) enum Dialog {
     Preferences(gpui::FocusHandle),
     Shortcuts,
     Delimiter(usize),
-    Field(usize),
+    Field(Box<FieldDetail>),
     Export { html: bool, all: bool },
 }
 
@@ -44,7 +46,8 @@ impl Desk {
         if self.native_dialog {
             return;
         }
-        if let Some(Dialog::Preferences(previous)) = self.dialog.take() {
+        let dialog = self.dialog.take();
+        if let Some(Dialog::Preferences(previous)) = dialog {
             previous.focus(w, cx);
             let save = self.preferences.save(cx);
             cx.spawn(async move |this, cx| {
@@ -56,6 +59,8 @@ impl Desk {
                 }
             })
             .detach();
+        } else if let Some(Dialog::Field(detail)) = dialog {
+            detail.previous.focus(w, cx);
         } else {
             self.focus.focus(w, cx);
         }
@@ -179,7 +184,7 @@ impl Desk {
                     ),
             ),
             Dialog::Delimiter(idx) => ("设置分隔符", self.delimiters(*idx, cx)),
-            Dialog::Field(idx) => ("字段详情", self.field_dialog(*idx, cx)),
+            Dialog::Field(detail) => ("字段详情", self.field_dialog(detail, cx)),
             Dialog::Export { html, all } => ("导出结果", self.export_options(*html, *all, cx)),
         };
         let panel = col()
@@ -255,6 +260,7 @@ impl Desk {
             ("查找匹配键或按列表序号跳转", format!("{cmd} + F / G")),
             ("查找下一条或上一条", "F3  /  Shift + F3".to_owned()),
             ("筛选字段名", format!("{cmd} + Shift + F")),
+            ("筛选到一列时打开字段详情", format!("{cmd} + Enter")),
             ("切换差异分类", "1  –  5".to_owned()),
             ("切换记录", "↑  ↓".to_owned()),
             ("上一页或下一页", "Page Up / Down".to_owned()),
@@ -452,87 +458,6 @@ impl Desk {
                         }
                     }))
             }))
-    }
-
-    fn field_dialog(&self, ix: usize, cx: &mut Context<Self>) -> Div {
-        let ui = self.theme;
-        let Some(r) = &self.review else { return col() };
-        col()
-            .gap(px(12.))
-            .child(ui.title(r.field_name(ix), 15.).truncate())
-            .children(
-                r.field_values(ix)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(side, value)| {
-                        // Bound layout work; copying always uses the entire cell.
-                        let raw = value.unwrap_or_default();
-                        let mut chars = raw.chars();
-                        let mut content = chars.by_ref().take(4000).collect::<String>();
-                        if chars.next().is_some() {
-                            content.push_str(" …（已截断显示，复制可获取完整内容）");
-                        }
-                        if content.is_empty() {
-                            content = if value.is_none() {
-                                "无对应记录"
-                            } else {
-                                "空值"
-                            }
-                            .into();
-                        }
-                        col()
-                            .gap(px(5.))
-                            .child(
-                                row()
-                                    .justify_between()
-                                    .child(ui.tag(
-                                        if side == 0 {
-                                            "A   原表"
-                                        } else {
-                                            "B   新表"
-                                        },
-                                        side,
-                                    ))
-                                    .when(value.is_some(), |d| {
-                                        d.child(
-                                            ui.ghost(("copy-value", side))
-                                                .child(ui.icon(i::COPY, 14.))
-                                                .child("复制原值")
-                                                .on_click(cx.listener(move |app, _, w, cx| {
-                                                    if let Some(raw) = app
-                                                        .review
-                                                        .as_ref()
-                                                        .and_then(|r| r.field_values(ix)[side])
-                                                    {
-                                                        cx.write_to_clipboard(
-                                                            ClipboardItem::new_string(
-                                                                raw.to_string(),
-                                                            ),
-                                                        );
-                                                        app.dismiss(w, cx);
-                                                        app.notice(
-                                                            i::CIRCLE_CHECK,
-                                                            "已复制原值",
-                                                            None,
-                                                            cx,
-                                                        );
-                                                    }
-                                                })),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                col()
-                                    .id(("cell-content", side))
-                                    .max_h(px(118.))
-                                    .overflow_y_scroll()
-                                    .rounded(px(8.))
-                                    .bg(ui.paint(CANVAS))
-                                    .p(px(12.))
-                                    .child(ui.text(content, 14., TEXT)),
-                            )
-                    }),
-            )
     }
 
     fn export_options(&self, html: bool, all: bool, cx: &mut Context<Self>) -> Div {

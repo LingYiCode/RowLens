@@ -81,12 +81,70 @@ export function keyText(row: Difference, positions: number[]): string {
   return visible.join(" / ");
 }
 
-// Never send a multi-megabyte CSV field to a single table cell in the list.
-// The detail view can reveal the complete original value on demand.
-export function clip(text: string, max = 130): string {
-  if (text.length <= max) return text;
-  const last = text.charCodeAt(max - 1);
-  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max) + "…";
+// Count code points while keeping the amount of text laid out bounded. The
+// start offset is internal to JS strings and always on a scalar boundary.
+export function clip(text: string, max = 130, start = 0): string {
+  if (text.length - start <= max) return text.slice(start);
+  let end = start;
+  while (end < text.length && max-- > 0) end += text.codePointAt(end)! > 0xffff ? 2 : 1;
+  return text.slice(start, end) + (end < text.length ? "…" : "");
+}
+
+const directionControl = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+const control = /[\u0000-\u001f\u007f-\u009f]/u;
+const special = new Map([
+  [" ", "空格"], ["\t", "制表 TAB"], ["\n", "换行 LF"], ["\r", "回车 CR"],
+  ["\u00a0", "不换行空格"], ["\u00ad", "软连字符"], ["\u3000", "全角空格"],
+  ["\u200b", "零宽空格"], ["\u200c", "零宽非连接符"], ["\u200d", "零宽连接符"],
+  ["\u2060", "单词连接符"], ["\ufeff", "BOM"],
+]);
+
+function marker(c: string) {
+  if (special.has(c)) return special.get(c)!;
+  if (/[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u.test(c)) return "变体选择符";
+  if (/[\u0300-\u036f]/u.test(c)) return "组合符";
+  if (directionControl.test(c)) return "方向控制符";
+  if (control.test(c)) return "控制符";
+  return /\p{White_Space}/u.test(c) ? "空白符" : c;
+}
+
+// Only pass bounded fragments here. Prevent a control in the surrounding
+// text from displacing the marker or reversing the displayed code.
+function context(fragment: string) {
+  return fragment.replace(/./gsu, c =>
+    control.test(c) || directionControl.test(c) || c === "\u2028" || c === "\u2029" ? "·" : c);
+}
+
+function excerpt(value: string, offset: number) {
+  const code = value.codePointAt(offset);
+  if (code === undefined) return { marker: offset ? "字段结束" : "空值", code: "", suffix: "" };
+  const c = String.fromCodePoint(code);
+  return {
+    marker: marker(c), code: "U+" + code.toString(16).toUpperCase().padStart(4, "0"),
+    suffix: context(clip(value, 8, offset + c.length)),
+  };
+}
+
+// Invoked only when opening a comparison. Avoid copying the common prefix
+// or building a per-character index even when the difference is at the end.
+export function firstDifference(a?: string | null, b?: string | null) {
+  if (a == null || b == null) return null;
+  let i = 0;
+  let position = 1;
+  while (i < a.length && i < b.length) {
+    const code = a.codePointAt(i)!;
+    if (code !== b.codePointAt(i)) break;
+    i += code > 0xffff ? 2 : 1;
+    position++;
+  }
+  if (i === a.length && i === b.length) return null;
+  let from = i;
+  for (let n = 0; from && n < 6; n++) {
+    const last = a.charCodeAt(--from);
+    if (from && last >= 0xdc00 && last <= 0xdfff) from--;
+  }
+  const prefix = (from ? "…" : "") + context(a.slice(from, i));
+  return { position, prefix, sides: [excerpt(a, i), excerpt(b, i)] };
 }
 
 export function columnLabel(report: Report, index: number): string {
