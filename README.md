@@ -5,6 +5,10 @@
 
 两份 CSV 的行序和列序都变了，哪些订单真的改了金额？把原表和新表拖进行鉴，选中订单号和明细编号，就能按键对齐，逐字段核对旧值与新值。对账、预览和导出都在本机完成。
 
+![行鉴桌面版审阅订单字段变化](docs/images/review.png)
+
+[下载行鉴](https://github.com/LingYiCode/RowLens/releases/latest) · [图文操作指南](docs/design.md) · [构建与发布](docs/automation.md) · [提交问题](https://github.com/LingYiCode/RowLens/issues/new/choose)
+
 ## 开始使用
 
 从 [Releases](https://github.com/LingYiCode/RowLens/releases) 获取对应平台的压缩包，解压后打开桌面程序。每个包也包含命令行工具。
@@ -15,14 +19,14 @@
 | Linux x64 | `rowlens-desktop` | `rowlens` |
 | macOS Apple Silicon | `RowLens.app` | `rowlens` |
 
-Windows 版未做商业代码签名，macOS 版采用临时签名，未经 Apple 公证。下载后请按 [构建与发布说明](docs/automation.md) 校验 SHA-256。Linux 版基于 Ubuntu 24.04 构建，需要图形会话、可用的图形驱动和中文字体。
+Windows 版未做代码签名，macOS 版采用临时签名，未经 Apple 公证。系统可能提示安全警告或阻止打开。下载后请按 [构建与发布说明](docs/automation.md) 校验 SHA-256。Linux 版基于 Ubuntu 24.04 构建，桌面端需要图形会话、可用的图形驱动和中文字体。
 
 1. 点击 **载入示例**，或拖入两份带表头的 UTF-8 文件。确认 A 是原表，B 是新表。
 2. 勾选能唯一确定一行的一列或多列，点击 **开始对账**。
 3. 通过 **修改、新增、删除、待确认** 筛选记录。选中左侧条目，右侧显示来源记录号和字段差异。勾选 **只看变化** 可隐藏相同字段。
-4. 选择 **导出结果**。CSV 适合保留全部差异，HTML 适合离线检索和审阅，也可只导出当前分类。
+4. 选择 **导出结果**。若已筛选分类，默认仅导出当前分类。要保留全部差异，请取消勾选 **仅导出当前分类** 并选择 CSV。HTML 适合离线检索和审阅。
 
-在差异列表中按 `Ctrl+F` 精确查找匹配键。组合键可以只输入第一列，也可以从表格复制连续的多列（以制表符分隔）。按 `Ctrl+G` 可跳到当前分类的第 N 条记录。
+在差异列表中按 `Ctrl+F`，可在当前分类内精确查找匹配键。组合键可以只输入第一列，也可以按键顺序从第一列起复制多列（以制表符分隔）。按 `Ctrl+G` 可跳到当前分类的第 N 条记录。
 
 用 `Ctrl+Enter` 开始、`1–5` 筛选、`↑ ↓` 切换记录、`Ctrl+E` 导出。macOS 用 `⌘` 替代 `Ctrl`。处理期间按 `Esc` 可取消。
 
@@ -86,4 +90,4 @@ npm run test:browser
 
 ## 许可
 
-采用 [Apache License 2.0](LICENSE)。第三方声明见 [NOTICE](NOTICE) 和 [Lucide 许可](assets/desktop/LICENSE-Lucide)。
+采用 [Apache License 2.0](LICENSE)。第三方声明见 [NOTICE](NOTICE) 和 [Lucide 许可](assets/desktop/LICENSE-Lucide)。下载包内的 `THIRD-PARTY-NOTICES.txt` 列出该平台的 Rust 依赖、来源和随附的许可文本。
