@@ -5,6 +5,7 @@
 
 mod blocks;
 mod columns;
+mod encoding;
 mod input;
 mod merge;
 mod pack;
@@ -17,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use columns::{ColumnPair, ColumnRules, ColumnScope, ResolvedColumns, resolve_columns};
+pub use encoding::Encoding;
 use serde::Serialize;
 use thiserror::Error;
 

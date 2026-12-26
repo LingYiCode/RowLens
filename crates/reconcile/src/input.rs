@@ -2,12 +2,13 @@
 //! so ambiguous framing is a file error. A wrong field count is a row issue.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::ops::Range;
 use std::time::SystemTime;
 
 use memchr::{memchr, memchr_iter, memchr3};
 
+use crate::encoding::{Encoding, TextReader, invalid_byte};
 use crate::transfer::Transfer;
 use crate::{Error, Input, Preview, Result, Row};
 
@@ -17,11 +18,12 @@ pub(crate) const PAGE_BUDGET: usize = 16 << 20;
 const DELIMITERS: [u8; 4] = *b",\t;|";
 
 pub(crate) struct Table {
-    reader: BufReader<Transfer>,
-    pub(crate) path: std::path::PathBuf,
+    reader: TextReader<BufReader<Transfer>>,
+    path: std::path::PathBuf,
+    name: String,
+    encoding: Encoding,
     pub(crate) headers: Vec<String>,
     pub(crate) bytes: u64,
-    pub(crate) offset: u64,
     pub(crate) record: u64,
     modified: Option<SystemTime>,
     delimiter: u8,
@@ -49,18 +51,18 @@ impl Table {
         if !meta.is_file() {
             return Err(Error::Invalid(format!("{} 不是普通文件", path.display())));
         }
-        let mut reader = BufReader::with_capacity(256 * 1024, Transfer::new(file, "输入文件读取"));
-        let mut offset = 0;
-        if reader.fill_buf()?.starts_with(b"\xef\xbb\xbf") {
-            reader.consume(3);
-            offset = 3;
-        }
+        let encoding = Encoding::Utf8;
+        let name = format!("{}（{}）", path.display(), encoding.label());
+        let source = BufReader::with_capacity(256 * 1024, Transfer::new(file, "输入文件读取"));
+        let reader =
+            TextReader::new(source, encoding).map_err(|error| stream_error(&name, 1, error))?;
         let mut t = Self {
             reader,
             path: path.clone(),
+            name,
+            encoding,
             headers: Vec::new(),
             bytes: meta.len(),
-            offset,
             record: 0,
             modified: meta.modified().ok(),
             delimiter: input.delimiter.unwrap_or_default(),
@@ -75,11 +77,15 @@ impl Table {
         Ok(t)
     }
 
+    pub(crate) fn offset(&self) -> u64 {
+        self.reader.offset
+    }
+
     pub(crate) fn verify_unchanged(&self) -> Result<()> {
         let meta = self.path.metadata()?;
         if self.bytes != meta.len()
             || self.modified != meta.modified().ok()
-            || self.bytes != self.offset
+            || self.bytes != self.offset()
         {
             return Err(Error::Invalid(format!(
                 "{} 在读取期间发生变化，请重新对账",
@@ -92,8 +98,7 @@ impl Table {
     fn invalid(&self, message: impl std::fmt::Display) -> Error {
         Error::Invalid(format!(
             "{} 第 {} 条记录，{message}",
-            self.path.display(),
-            self.record
+            self.name, self.record
         ))
     }
 
@@ -102,13 +107,14 @@ impl Table {
     fn read_record(&mut self) -> Result<bool> {
         self.data.clear();
         let mut in_quotes = false;
+        let mut start = self.offset();
         loop {
-            let buf = self.reader.fill_buf()?;
+            let buf = self
+                .reader
+                .fill_buf()
+                .map_err(|error| stream_error(&self.name, self.record, error))?;
             if buf.is_empty() {
-                if in_quotes {
-                    return Err(self.invalid("引号未闭合，无法确定记录边界"));
-                }
-                return Ok(!self.data.is_empty());
+                break;
             }
             let mut end = 0;
             while let Some(hit) = memchr3(b'"', b'\r', b'\n', &buf[end..]) {
@@ -136,11 +142,22 @@ impl Table {
                 }
             }
             self.reader.consume(n);
-            self.offset += n as u64;
-            if complete && !self.data.is_empty() {
-                return Ok(true);
+            if complete {
+                if !self.data.is_empty() {
+                    break;
+                }
+                start = self.offset();
             }
         }
+        if self.encoding == Encoding::Utf8
+            && let Err(error) = std::str::from_utf8(&self.data)
+        {
+            return Err(self.invalid(invalid_byte(start + error.valid_up_to() as u64)));
+        }
+        if in_quotes {
+            return Err(self.invalid("引号未闭合，无法确定记录边界"));
+        }
+        Ok(!self.data.is_empty())
     }
 
     pub(crate) fn next(&mut self) -> Result<bool> {
@@ -148,9 +165,6 @@ impl Table {
         if !self.read_record()? {
             self.record -= 1;
             return Ok(false);
-        }
-        if std::str::from_utf8(&self.data).is_err() {
-            return Err(self.invalid("包含无效 UTF-8 字节，请先将文件转换为 UTF-8"));
         }
         if self.delimiter == 0 {
             self.delimiter = detect(&self.data);
@@ -243,6 +257,13 @@ impl Table {
             record: self.record,
             values,
         }
+    }
+}
+
+fn stream_error(name: &str, record: u64, error: Error) -> Error {
+    match error {
+        Error::Invalid(message) => Error::Invalid(format!("{name} 第 {record} 条记录，{message}")),
+        other => other,
     }
 }
 

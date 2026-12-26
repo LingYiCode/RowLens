@@ -72,7 +72,7 @@ pub(crate) fn compare(
         while table.next()? {
             packet.encode(table, columns, &layout.keys, is_right);
             sorter.push(&packet, cancel)?;
-            status.read(table.offset)?;
+            status.read(table.offset())?;
         }
         table.verify_unchanged()?;
         if is_right {
