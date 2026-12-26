@@ -1,0 +1,22 @@
+{
+  "name": "rowlens-report",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Standalone, offline comparison reports for RowLens",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node web/build.mjs",
+    "check": "tsc --noEmit && node web/build.mjs --check",
+    "test": "node --test web/tests/model.test.mjs web/tests/template.test.mjs",
+    "test:browser": "node web/tests/browser.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright-core": "1.66.1",
+    "typescript": "7.1.2"
+  }
+}

@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src '{{SCRIPT_HASH}}'; style-src '{{STYLE_HASH}}'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>差异报告 · 行鉴 RowLens</title>
+  <style>{{STYLE}}</style>
+</head>
+<body>
+  <header class="top">
+    <div class="logo" aria-hidden="true">{{LOGO}}</div>
+    <strong>行鉴 <span>RowLens</span></strong>
+    <h1>差异报告</h1>
+    <span class="privacy"><span data-icon="lock"></span> 离线只读</span>
+    <button type="button" class="subtle" id="help" aria-label="查看快捷键与说明" title="快捷键与说明 (?)">
+      <span data-icon="help"></span><span class="wide-label">使用说明</span>
+    </button>
+  </header>
+  <noscript>请用支持 JavaScript 的浏览器打开这份本地报告。</noscript>
+  <div id="error" role="alert" hidden></div>
+  <main hidden>
+    <aside class="sidebar" aria-label="筛选与统计">
+      <h2 id="category-title">报告分类</h2>
+      <nav id="filters" aria-labelledby="category-title"></nav>
+      <section class="totals" aria-label="全量统计">
+        <h2>全量统计</h2>
+        <dl>
+          <div><dt>原表</dt><dd id="before"></dd></div>
+          <div><dt>新表</dt><dd id="after"></dd></div>
+          <div><dt>未变化</dt><dd id="same"></dd></div>
+        </dl>
+      </section>
+    </aside>
+
+    <section class="master" aria-label="差异记录">
+      <div id="notice" hidden></div>
+      <div class="toolbar">
+        <div>
+          <h2>差异记录</h2>
+          <span id="matched" role="status"></span>
+        </div>
+        <div class="search">
+          <span data-icon="search"></span>
+          <input type="search" id="query" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="300"
+                 aria-label="在报告中搜索主键、字段值或记录号" placeholder="搜索主键、字段值、记录号">
+          <kbd>/</kbd>
+          <button id="clear" type="button" aria-label="清除搜索" title="清除搜索" hidden><span data-icon="close"></span></button>
+        </div>
+      </div>
+      <div class="grid-head list-grid"><span>类型</span><span id="key-heading">主键</span><span>差异摘要</span></div>
+      <div id="records" role="group" aria-label="选择记录查看详情"></div>
+      <div id="empty" hidden>
+        <span data-icon="search"></span>
+        <h3></h3>
+        <p></p>
+        <button id="reset" type="button">清空筛选</button>
+      </div>
+      <footer class="footer">
+        <span id="range"></span>
+        <div class="pages">
+          <button class="square" id="prev-page" type="button" aria-label="上一页" title="上一页 (Page Up)"><span data-icon="left"></span></button>
+          <label><select id="pages" aria-label="跳到指定页"></select><span data-icon="down"></span></label>
+          <button class="square" id="next-page" type="button" aria-label="下一页" title="下一页 (Page Down)"><span data-icon="right"></span></button>
+        </div>
+      </footer>
+    </section>
+
+    <section id="inspector" aria-label="字段对照">
+      <header class="inspector-title">
+        <button type="button" class="square narrow" id="back" aria-label="返回差异记录"><span data-icon="left"></span></button>
+        <h2>字段对照</h2>
+        <span id="position"></span>
+        <button class="square" id="previous" type="button" aria-label="上一条" title="上一条 (↑)"><span data-icon="up"></span></button>
+        <button class="square" id="next" type="button" aria-label="下一条" title="下一条 (↓)"><span data-icon="down"></span></button>
+      </header>
+      <div id="detail">
+        <div class="identity">
+          <div><span id="kind"></span><strong id="key-value"></strong></div>
+          <p id="issue" hidden></p>
+        </div>
+        <div class="field-tools">
+          <span id="field-count"></span>
+          <label id="changes-filter">
+            <input type="checkbox" id="changes-only">
+            <span aria-hidden="true"></span>只看变更列
+          </label>
+        </div>
+        <div class="columns">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">字段</th>
+                <th scope="col"><span class="before">原表</span><span id="from"></span></th>
+                <th scope="col"><span class="after">新表</span><span id="to"></span></th>
+              </tr>
+            </thead>
+            <tbody id="fields"></tbody>
+          </table>
+        </div>
+        <div id="field-pages" class="footer" hidden>
+          <span id="field-range"></span>
+          <button id="field-prev" type="button" class="square" aria-label="上一页字段"><span data-icon="left"></span></button>
+          <button id="field-next" type="button" class="square" aria-label="下一页字段"><span data-icon="right"></span></button>
+        </div>
+      </div>
+      <div id="placeholder" hidden>选择左侧记录，查看字段对照</div>
+    </section>
+  </main>
+
+  <dialog id="sheet" aria-label="字段对照"></dialog>
+  <dialog id="guide" aria-labelledby="guide-title">
+    <header>
+      <h2 id="guide-title">阅读报告</h2>
+      <button type="button" aria-label="关闭说明" class="square"><span data-icon="close"></span></button>
+    </header>
+    <p>全量统计包含两张原始表中的全部数据记录。分类和搜索只针对本报告中实际收录的差异。多个关键词用空格分隔，需同时匹配。</p>
+    <p>记录号从表头 1 开始，带换行的字段仍属于同一条记录。待确认按每条来源记录计数。空值、缺少字段和另一侧无记录（—）有不同含义。</p>
+    <p>本报告包含导出的字段值。在发送给其他人之前，请确认其中没有敏感信息。</p>
+    <h3>键盘操作</h3>
+    <dl>
+      <div><dt>搜索报告</dt><dd><kbd>/</kbd></dd></div>
+      <div><dt>切换记录</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd></div>
+      <div><dt>翻页</dt><dd><kbd>Page Up</kbd> <kbd>Page Down</kbd></dd></div>
+      <div><dt>第一条或最后一条</dt><dd><kbd>Home</kbd> <kbd>End</kbd></dd></div>
+      <div><dt>关闭弹窗或清除搜索</dt><dd><kbd>Esc</kbd></dd></div>
+    </dl>
+  </dialog>
+  <script id="rowlens-data" type="application/json">__ROWLENS_DATA__</script>
+  <script>{{APP}}</script>
+</body>
+</html>
