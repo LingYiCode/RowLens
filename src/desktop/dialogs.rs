@@ -156,7 +156,7 @@ impl Desk {
                     if path.extension().is_none() {
                         path.set_extension(ext);
                     }
-                    view.launch(TaskType::Export, cx, move |stop, progress| {
+                    view.launch(TaskType::Export { html, all }, cx, move |stop, progress| {
                         if html {
                             crate::report::export_html(&comparison, &path, scope, stop, progress)?;
                         } else {

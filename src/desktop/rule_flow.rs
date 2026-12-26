@@ -13,7 +13,7 @@ use gpui::{Context, Window};
 use reconcile::{Error, HeaderChange, InputSide, RuleSet};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, atomic::Ordering},
+    sync::Arc,
 };
 
 pub(super) const SIDES: [InputSide; 2] = [InputSide::Left, InputSide::Right];
@@ -376,10 +376,7 @@ impl Desk {
                 if let Some(file) = file {
                     desk.launch(TaskType::SaveRule, cx, move |stop, _| {
                         let path = save_path(file.path().to_owned())?;
-                        if stop.load(Ordering::Relaxed) {
-                            return Err(Error::Cancelled.into());
-                        }
-                        rule.save(&path)?;
+                        rule.save_with_cancel(&path, stop)?;
                         Ok(Output::SavedRule(path))
                     });
                 }

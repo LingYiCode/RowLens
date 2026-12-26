@@ -1,7 +1,7 @@
 //! No table I/O on GPUI's event thread. Keep only the newest progress event.
-use super::{Desk, icons as i, review::Review, setup::Source, style::*};
-use gpui::{Context, Div, FontWeight, div, prelude::*, px, relative};
-use reconcile::{Comparison, Difference, Kind, Options, Phase, Progress};
+use super::{Desk, icons as i, review::Review, setup::Source};
+use gpui::Context;
+use reconcile::{Comparison, Difference, Kind, Options, Progress};
 use std::{
     ops::Range,
     path::PathBuf,
@@ -22,7 +22,7 @@ pub(super) enum TaskType {
     Compare,
     Fetch,
     Search,
-    Export,
+    Export { html: bool, all: bool },
 }
 
 /// Only one worker and the most recent waiting navigation can hold state.
@@ -130,10 +130,28 @@ pub(super) struct Job {
 }
 
 impl Job {
+    pub(super) fn latest(&self) -> Option<Progress> {
+        self.latest.lock().ok().and_then(|state| *state)
+    }
+
+    pub(super) fn elapsed(&self) -> Duration {
+        self.since.elapsed()
+    }
+
+    pub(super) fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn long_task(&self) -> bool {
+        matches!(
+            self.mode,
+            TaskType::Compare | TaskType::Export { .. } | TaskType::SaveRule
+        )
+    }
+
     // A local comparison often finishes within one or two frames.
     pub(super) fn show_progress(&self) -> bool {
-        matches!(self.mode, TaskType::Compare | TaskType::Export)
-            && self.since.elapsed() >= Duration::from_millis(175)
+        self.long_task() && self.elapsed() >= Duration::from_millis(175)
     }
 }
 
@@ -247,7 +265,7 @@ impl Desk {
             cx.notify();
             return false;
         }
-        let exporting = matches!(job.mode, TaskType::Export | TaskType::SaveRule);
+        let exporting = matches!(job.mode, TaskType::Export { .. } | TaskType::SaveRule);
         drop(job);
         let mut search = self.search.take();
         let steps = search.as_mut().map_or(0, |s| std::mem::take(&mut s.steps));
@@ -445,104 +463,6 @@ impl Desk {
             .filter(|r| r.hits.is_some())
             .and_then(|r| super::lookup::key_parts(&self.query.value, r.comparison.keys.len()));
         self.navigate(Navigation::Filter { kind, query }, cx);
-    }
-
-    pub(super) fn progress_view(&self, job: &Job, cx: &mut Context<Self>) -> Div {
-        let ui = self.theme;
-        let exporting = job.mode == TaskType::Export;
-        let latest = job.latest.lock().ok().and_then(|l| *l).unwrap_or(Progress {
-            phase: if exporting {
-                Phase::Export
-            } else {
-                Phase::ReadLeft
-            },
-            done: 0,
-            total: 0,
-            left_rows: 0,
-            right_rows: 0,
-        });
-        let (stage, offset, span) = match latest.phase {
-            Phase::ReadLeft => ("正在整理原表", 0., 0.3),
-            Phase::ReadRight => ("正在整理新表", 0.3, 0.3),
-            Phase::Merge => ("正在比对记录", 0.6, 0.4),
-            Phase::Export => ("正在导出", 0., 1.),
-        };
-        let stopped = job.stop.load(Ordering::Relaxed);
-        let fraction: f32 = offset + span * latest.fraction();
-        let hint = if exporting {
-            format!(
-                "已写入 {} / {} 项",
-                number(latest.done),
-                number(latest.total)
-            )
-        } else {
-            format!(
-                "原表 {} 条记录     新表 {} 条记录",
-                number(latest.left_rows),
-                number(latest.right_rows)
-            )
-        };
-        col()
-            .flex_1()
-            .w_full()
-            .items_center()
-            .justify_center()
-            .p(px(24.))
-            .child(
-                col()
-                    .w_full()
-                    .max_w(px(550.))
-                    .rounded(px(18.))
-                    .bg(ui.paint(PAPER))
-                    .border_1()
-                    .border_color(ui.paint(LINE))
-                    .p(px(32.))
-                    .gap(px(20.))
-                    .child(
-                        row()
-                            .justify_between()
-                            .child(ui.title(if stopped { "正在取消" } else { stage }, 21.))
-                            .child(
-                                ui.text(format!("{:.0}%", fraction * 100.), 20., GREEN)
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .h(px(7.))
-                            .w_full()
-                            .rounded_full()
-                            .bg(ui.paint(FAINT))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .rounded_full()
-                                    .bg(ui.paint(GREEN))
-                                    .w(relative(fraction)),
-                            ),
-                    )
-                    .child(ui.text(hint, 14., TEXT))
-                    .child(
-                        row()
-                            .justify_between()
-                            .mt(px(6.))
-                            .child(
-                                row()
-                                    .gap(px(6.))
-                                    .text_color(ui.paint(MUTED))
-                                    .child(ui.icon(i::CLOCK3, 15.))
-                                    .child(ui.text(elapsed(job.since.elapsed()), 13., MUTED)),
-                            )
-                            .when(!stopped, |row| {
-                                row.child(
-                                    ui.button("cancel-progress")
-                                        .child("取消")
-                                        .child(ui.keycap("Esc"))
-                                        .on_click(cx.listener(|app, _, _, cx| app.cancel(cx))),
-                                )
-                            }),
-                    ),
-            )
     }
 }
 

@@ -11,6 +11,7 @@ mod key_panel;
 mod lookup;
 mod menu;
 mod preferences;
+mod progress;
 mod read_format;
 mod review;
 mod rule_flow;
@@ -363,6 +364,11 @@ impl Desk {
         let stroke = &event.keystroke;
         let key = stroke.key.as_str();
         let cmd = stroke.modifiers.secondary(cx);
+        // A held Escape must not cancel a job and then navigate away from
+        // the setup or review underneath it.
+        if event.is_held && key == "escape" {
+            return;
+        }
         self.from_keyboard = true;
         if key == "tab" {
             if stroke.modifiers.shift {
@@ -429,7 +435,9 @@ impl Desk {
         let ui = self.theme;
         let reviewing = self.review.is_some() && self.scope_editor.is_none();
         let controls = !self.job.as_ref().is_some_and(Job::show_progress);
-        let title = if self.scope_editor.is_some() {
+        let title = if let Some(job) = self.job.as_ref().filter(|job| job.show_progress()) {
+            job.title()
+        } else if self.scope_editor.is_some() {
             "对比范围"
         } else if reviewing {
             "差异审阅"
