@@ -7,7 +7,7 @@
 
 ![行鉴桌面版审阅订单字段变化](docs/images/review.png)
 
-[下载行鉴](https://github.com/LingYiCode/RowLens/releases/latest) · [图文操作指南](docs/design.md) · [构建与发布](docs/automation.md) · [提交问题](https://github.com/LingYiCode/RowLens/issues/new/choose)
+[下载行鉴](https://github.com/LingYiCode/RowLens/releases/latest) · [图文操作指南](docs/design.md) · [大表性能实测](docs/performance.md) · [构建与发布](docs/automation.md) · [提交问题](https://github.com/LingYiCode/RowLens/issues/new/choose)
 
 ## 开始使用
 
@@ -44,6 +44,8 @@ Windows 版未做代码签名，macOS 版采用临时签名，未经 Apple 公�
 `--json` 输出汇总。成功返回 0，启用 `--fail-on-diff` 且发现差异时返回 1，参数或数据错误返回 2，用户中断返回 130。示例包含 13 条相同、6 条修改、3 条新增、2 条删除和 3 条待确认源记录。
 
 ## 对账规则与资源
+
+[17.50 GB 合成订单对账实测](docs/performance.md)记录了 7,600 万条输入记录的耗时、内存、临时空间和复现方法。
 
 - 支持 UTF-8、BOM、带引号的换行及逗号、制表符、分号和竖线。自动识别依据表头，可手动指定分隔符。列名须唯一，两侧列名集合须一致。单条逻辑记录最多 4 MiB，最多 16,384 列。
 - 按原始文本比较，保留前导零、空格和金额精度。重复键、空键、字段数异常及受影响的另一侧记录进入“待确认”，按源记录计数。记录号从表头 1 开始，忽略物理空行。
