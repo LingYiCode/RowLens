@@ -5,6 +5,7 @@ mod wire;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use crate::columns::header_index;
 use crate::input::{MAX_BYTES, Table};
@@ -129,7 +130,12 @@ impl RuleSet {
 
     /// Publish a complete UTF-8 JSON file without replacing an existing path.
     pub fn save(&self, path: &Path) -> Result<()> {
-        wire::save(self, path)
+        self.save_with_cancel(path, &AtomicBool::new(false))
+    }
+
+    /// A cancellation observed before publication discards the temporary file.
+    pub fn save_with_cancel(&self, path: &Path, cancel: &AtomicBool) -> Result<()> {
+        wire::save(self, path, cancel)
     }
 
     pub fn inputs(&self, left: impl Into<PathBuf>, right: impl Into<PathBuf>) -> (Input, Input) {

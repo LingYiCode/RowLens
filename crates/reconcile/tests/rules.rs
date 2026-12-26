@@ -1,5 +1,6 @@
 use std::fs;
 use std::sync::Barrier;
+use std::sync::atomic::AtomicBool;
 
 use reconcile::{ColumnPair, ColumnRules, Encoding, Error, Input, InputSide, RuleSet};
 use serde_json::{Value, json};
@@ -263,4 +264,21 @@ fn concurrent_saves_publish_exactly_one_complete_rule_and_preserve_existing_file
     assert_eq!(fs::read(&path).unwrap(), b"preserve");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     assert!(RuleSet::load(dir.path()).is_err());
+}
+
+#[test]
+fn cancelled_save_leaves_no_rules_and_can_be_retried() {
+    let dir = tempdir().unwrap();
+    let rule = load(fixture().to_string()).unwrap();
+    let path = dir.path().join("monthly.json");
+    let cancelled = AtomicBool::new(true);
+    assert!(matches!(
+        rule.save_with_cancel(&path, &cancelled),
+        Err(Error::Cancelled)
+    ));
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    rule.save_with_cancel(&path, &AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(RuleSet::load(&path).unwrap(), rule);
 }

@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
 use std::marker::PhantomData;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 use serde::de::{self, MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -14,7 +15,7 @@ use tempfile::NamedTempFile;
 use super::{RuleSet, Source, validate};
 use crate::input::MAX_COLUMNS;
 use crate::transfer::Transfer;
-use crate::{ColumnPair, ColumnRules, Encoding, Error, Result};
+use crate::{ColumnPair, ColumnRules, Encoding, Error, Result, check_cancel};
 
 const VERSION: u32 = 1;
 const LIMIT: usize = 16 << 20;
@@ -220,7 +221,8 @@ impl<W: Write> Write for Limited<W> {
     }
 }
 
-pub(super) fn save(rules: &RuleSet, path: &Path) -> Result<()> {
+pub(super) fn save(rules: &RuleSet, path: &Path, cancel: &AtomicBool) -> Result<()> {
+    check_cancel(cancel)?;
     if path.file_name().is_none() || path.try_exists()? || path.is_symlink() {
         return Err(Error::Invalid(
             "请使用不存在的规则文件名，不会覆盖已有文件".into(),
@@ -254,6 +256,7 @@ pub(super) fn save(rules: &RuleSet, path: &Path) -> Result<()> {
                 _ => Error::Io(error),
             })?;
     }
+    check_cancel(cancel)?;
     file.persist_noclobber(path).map_err(|error| error.error)?;
     Ok(())
 }
