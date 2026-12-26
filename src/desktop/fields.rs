@@ -108,6 +108,16 @@ impl Fields {
     }
 
     pub fn set_term(&mut self, headers: &[String], row: Option<&Difference>, term: &str) {
+        self.filter_names(headers, row, term, None);
+    }
+
+    fn filter_names(
+        &mut self,
+        headers: &[String],
+        row: Option<&Difference>,
+        term: &str,
+        scope: Option<&reconcile::ColumnScope>,
+    ) {
         if self.term == term {
             return;
         }
@@ -117,12 +127,15 @@ impl Fields {
         self.matching.clear();
         if !term.is_empty() {
             let folded = term.to_lowercase();
-            self.matching.extend(
-                headers
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, h)| h.to_lowercase().contains(&folded).then_some(index)),
-            );
+            self.matching
+                .extend(headers.iter().enumerate().filter_map(|(index, h)| {
+                    let alias_matches = || {
+                        scope.and_then(|s| s.pairs.get(index)).is_some_and(|p| {
+                            p.left != p.right && p.right.to_lowercase().contains(&folded)
+                        })
+                    };
+                    (h.to_lowercase().contains(&folded) || alias_matches()).then_some(index)
+                }));
         }
         self.fixed = self.matching.len();
         self.project(headers.len(), row, true);
@@ -220,10 +233,11 @@ impl Desk {
         if let Some(r) = &mut self.review
             && r.fields.open
         {
-            r.fields.set_term(
+            r.fields.filter_names(
                 &r.comparison.headers,
                 r.rows.get(r.selected),
                 &self.field_query.value,
+                r.comparison.column_scope.as_ref(),
             );
         }
     }
@@ -346,6 +360,37 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matches_a_renamed_field_on_either_side_without_searching_excluded_columns() {
+        let headers = vec!["金额".into(), "订单".into()];
+        let scope = reconcile::ColumnScope {
+            pairs: vec![
+                reconcile::ColumnPair {
+                    left: "金额".into(),
+                    right: "PaidCNY".into(),
+                },
+                reconcile::ColumnPair {
+                    left: "订单".into(),
+                    right: "单号".into(),
+                },
+            ],
+            keys: vec!["订单".into()],
+            ignored_left: vec!["旧编号".into()],
+            ignored_right: vec!["时间".into()],
+        };
+        let mut fields = Fields::new(headers.len(), None);
+        for (term, expected) in [
+            ("金额", vec![0]),
+            ("paid", vec![0]),
+            ("单号", vec![1]),
+            ("时间", vec![]),
+            ("旧编号", vec![]),
+        ] {
+            fields.filter_names(&headers, None, term, Some(&scope));
+            assert_eq!(fields.matching, expected);
+        }
+    }
     use reconcile::Row;
     use std::rc::Rc;
 

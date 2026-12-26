@@ -336,8 +336,13 @@ impl Desk {
         let mut options = Options::new(left.input.clone(), right.input.clone(), keys);
         options.memory_mib = self.settings.memory_mib;
         options.temp_dir = self.settings.temp_dir.clone();
+        let rules = self
+            .projection
+            .as_ref()
+            .map(|p| p.rules.clone())
+            .unwrap_or_default();
         self.launch(TaskType::Compare, cx, move |cancel, progress| {
-            let answer = reconcile::compare(&options, cancel, progress)?;
+            let answer = reconcile::compare_with_rules(&options, &rules, cancel, progress)?;
             let first = answer.page(None, 0, PAGE)?;
             Ok(Output::Compared(Arc::new(answer), first))
         });

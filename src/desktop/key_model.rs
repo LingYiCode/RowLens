@@ -163,6 +163,15 @@ impl ColumnFilter {
     }
 
     pub fn update(&mut self, headers: &[String], input: &str) -> bool {
+        self.update_names(headers, input, |_, _| false)
+    }
+
+    pub fn update_names(
+        &mut self,
+        headers: &[String],
+        input: &str,
+        alias_matches: impl Fn(usize, &str) -> bool,
+    ) -> bool {
         if self.term == input {
             return false;
         }
@@ -175,7 +184,10 @@ impl ColumnFilter {
         self.visible.clear();
         self.visible
             .extend(headers.iter().enumerate().filter_map(|(i, name)| {
-                (query.is_empty() || name.to_lowercase().contains(&query)).then_some(i)
+                (query.is_empty()
+                    || name.to_lowercase().contains(&query)
+                    || alias_matches(i, &query))
+                .then_some(i)
             }));
         self.cursor = self.visible.binary_search(&self.last_match).unwrap_or(0);
         true

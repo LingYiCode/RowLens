@@ -1,5 +1,7 @@
 //! Native RowLens workspace. Views render only the current preview or result page.
 
+mod column_model;
+mod column_scope;
 mod dialogs;
 mod field_detail;
 mod fields;
@@ -10,6 +12,7 @@ mod lookup;
 mod menu;
 mod preferences;
 mod review;
+mod scope_view;
 mod scroll;
 mod setup;
 mod smoke;
@@ -156,6 +159,8 @@ struct Desk {
     search: Option<lookup::Search>,
     sample: Option<TempDir>,
     sources: [Option<Source>; 2],
+    projection: Option<column_model::Projection>,
+    scope_editor: Option<column_scope::ScopeEditor>,
     order: key_model::KeyOrder,
     order_focus: FocusHandle,
     order_active: bool,
@@ -247,6 +252,8 @@ impl Desk {
             search: None,
             sample: None,
             sources: [None, None],
+            projection: None,
+            scope_editor: None,
             order: key_model::KeyOrder::default(),
             order_focus: cx.focus_handle(),
             order_active: false,
@@ -366,6 +373,10 @@ impl Desk {
             }
         } else if cmd && key == "," {
             self.open_preferences(window, cx);
+        } else if self.scope_editor.is_some() {
+            self.scope_key(key, cmd, stroke.modifiers.shift, window, cx);
+        } else if cmd && stroke.modifiers.shift && key == "m" {
+            self.open_scope(window, cx);
         } else if self.review.is_some()
             && (cmd && stroke.modifiers.shift && key == "f"
                 || self.field_query.focus.is_focused(window)
@@ -393,9 +404,11 @@ impl Desk {
 
     fn top_bar(&self, cx: &mut Context<Self>) -> Div {
         let ui = self.theme;
-        let reviewing = self.review.is_some();
+        let reviewing = self.review.is_some() && self.scope_editor.is_none();
         let controls = !self.job.as_ref().is_some_and(Job::show_progress);
-        let title = if reviewing {
+        let title = if self.scope_editor.is_some() {
+            "对比范围"
+        } else if reviewing {
             "差异审阅"
         } else {
             "新建对账"
@@ -449,20 +462,28 @@ impl Desk {
                         .on_click(cx.listener(|view, _, w, cx| view.open_preferences(w, cx))),
                 )
             })
-            .when_some(self.review.as_ref().filter(|_| controls), |bar, r| {
-                let can_export = r.comparison.summary.total_differences() > 0;
-                bar.child(
-                    ui.primary("export", can_export)
-                        .child(
-                            ui.icon(i::DOWNLOAD, 16.)
-                                .text_color(ui.paint(if can_export { ON_GREEN } else { MUTED })),
-                        )
-                        .child("导出结果")
-                        .when(can_export, |b| {
-                            b.on_click(cx.listener(|view, _, w, cx| view.open_export(w, cx)))
-                        }),
-                )
-            })
+            .when_some(
+                self.review.as_ref().filter(|_| controls && reviewing),
+                |bar, r| {
+                    let can_export = r.comparison.summary.total_differences() > 0
+                        || r.comparison.column_scope.is_some();
+                    bar.child(
+                        ui.primary("export", can_export)
+                            .child(
+                                ui.icon(i::DOWNLOAD, 16.)
+                                    .text_color(ui.paint(if can_export {
+                                        ON_GREEN
+                                    } else {
+                                        MUTED
+                                    })),
+                            )
+                            .child("导出结果")
+                            .when(can_export, |b| {
+                                b.on_click(cx.listener(|view, _, w, cx| view.open_export(w, cx)))
+                            }),
+                    )
+                },
+            )
     }
 
     fn toast(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -545,7 +566,7 @@ impl Render for Desk {
             }
         }
         self.compact = compact_header;
-        if self.review.is_none() {
+        if self.review.is_none() || self.scope_editor.is_some() {
             self.sync_columns();
             self.order_active = self.order_focus.is_focused(window);
         }
@@ -557,7 +578,8 @@ impl Render for Desk {
             || self.modal_focus.contains_focused(window, cx)
             || self.query.focus.is_focused(window) && self.lookup_mode().is_none()
             || self.field_query.focus.is_focused(window) && !self.fields_open()
-            || ((self.job.is_some() || self.review.is_some() || self.headers().is_empty())
+            || (self.scope_editor.is_none()
+                && (self.job.is_some() || self.review.is_some() || self.headers().is_empty())
                 && (self.column_query.focus.is_focused(window)
                     || self.order_focus.is_focused(window)))
         {
@@ -570,6 +592,8 @@ impl Render for Desk {
             && job.show_progress()
         {
             self.progress_view(job, cx)
+        } else if let Some(editor) = &self.scope_editor {
+            self.scope_view(editor, cx)
         } else if let Some(review) = &self.review {
             self.results_view(review, cx)
         } else {
@@ -604,7 +628,10 @@ impl Render for Desk {
             .on_mouse_move(cx.listener(Self::drag_list))
             .on_key_down(cx.listener(Self::key))
             .when(
-                self.dialog.is_none() && self.job.is_none() && self.review.is_none(),
+                self.dialog.is_none()
+                    && self.job.is_none()
+                    && self.review.is_none()
+                    && self.scope_editor.is_none(),
                 |root| {
                     root.on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
                         let side =
