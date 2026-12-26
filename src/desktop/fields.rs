@@ -191,6 +191,9 @@ impl Desk {
     }
 
     pub(super) fn open_fields(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.searching() {
+            self.cancel_navigation();
+        }
         let Some(r) = &mut self.review else {
             return;
         };

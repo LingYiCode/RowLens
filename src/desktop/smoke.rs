@@ -110,12 +110,22 @@ impl Desk {
                 // Issue both requests before polling either. A stale search
                 // would land on record #8 instead of the requested #10.
                 self.smoke_query(Mode::Key, "SO-240112", w, cx);
+                self.lookup_key("enter", false, false, w, cx);
                 self.smoke_query(Mode::Ordinal, "6", w, cx);
             }
             7 if r.selected == 5 && source == Some(10) && r.hits.is_none() => {
+                // A new lookup can itself queue behind an obsolete one.
+                // All presses below occur before either result is polled.
+                self.smoke_query(Mode::Key, "SO-240116", w, cx);
+                self.lookup_key("enter", false, true, w, cx);
                 self.smoke_query(Mode::Key, "SO-240112", w, cx);
+                self.lookup_key("enter", false, false, w, cx);
+                self.lookup_key("enter", false, false, w, cx);
+                self.lookup_key("f3", false, false, w, cx);
+                self.lookup_key("f3", false, true, w, cx);
             }
-            8 if r.selected == 3 && r.hits == Some(3..6) && self.query.focus.is_focused(w) => {
+            8 if r.selected == 5 && r.hits == Some(3..6) && self.query.focus.is_focused(w) => {
+                self.lookup_key("f3", false, false, w, cx);
                 self.lookup_key("f3", false, true, w, cx);
                 if self.job.is_some() {
                     cx.quit();
@@ -148,6 +158,8 @@ impl Desk {
             14 if source == Some(10) && r.hits == Some(3..6) => {
                 self.fields_key("escape", false, false, w, cx);
                 self.smoke_query(Mode::Key, "missing", w, cx);
+                self.lookup_key("enter", false, false, w, cx);
+                self.lookup_key("f3", false, true, w, cx);
             }
             15 if source == Some(10) && r.hits == Some(0..0) && self.query.focus.is_focused(w) => {
                 self.open_preferences(w, cx);
@@ -183,6 +195,48 @@ impl Desk {
                 self.dismiss(w, cx);
             }
             21 if self.dialog.is_none() && self.field_query.focus.is_focused(w) => {
+                self.close_fields(w, cx);
+                self.filter(None, cx);
+            }
+            22 if r.kind.is_none() => {
+                self.smoke_query(Mode::Key, "SO-240112", w, cx);
+                self.lookup_key("enter", false, false, w, cx);
+                self.open_fields(w, cx);
+            }
+            23 if self.search.is_none()
+                && self.field_query.focus.is_focused(w)
+                && r.hits.is_none() =>
+            {
+                self.close_fields(w, cx);
+                self.smoke_query(Mode::Key, "SO-240112", w, cx);
+                self.lookup_key("enter", false, false, w, cx);
+                self.replace_and_mark_text_in_range(None, "新", None, w, cx);
+                self.lookup_key("enter", false, false, w, cx);
+            }
+            24 if self.search.is_none() && r.hits.is_none() && self.query.marked.is_some() => {
+                self.replace_text_in_range(None, "", w, cx);
+                self.lookup_key("enter", false, false, w, cx);
+                self.lookup_key("enter", false, true, w, cx);
+            }
+            25 if source == Some(10) && r.hits == Some(3..6) => {
+                self.smoke_query(Mode::Key, "SO-240112", w, cx);
+                self.lookup_key("enter", false, false, w, cx);
+                self.lookup_key("escape", false, false, w, cx);
+            }
+            26 if source == Some(10)
+                && r.hits.is_none()
+                && r.lookup.is_none()
+                && self.search.is_none() =>
+            {
+                self.smoke_query(Mode::Key, "SO-240112", w, cx);
+                self.lookup_key("enter", false, false, w, cx);
+                self.filter(Some(Kind::Conflict), cx);
+            }
+            27 if source == Some(10)
+                && r.kind == Some(Kind::Conflict)
+                && r.hits.is_none()
+                && self.search.is_none() =>
+            {
                 complete.set(true);
                 cx.quit();
             }

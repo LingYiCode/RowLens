@@ -60,6 +60,14 @@ pub(super) enum Mode {
     Ordinal,
 }
 
+// A burst of Enter / F3 presses belongs to one search and one focus owner.
+// Keep only the signed displacement, never an unbounded list of key events.
+pub(super) struct Search {
+    owner: FocusHandle,
+    _blur: gpui::Subscription,
+    pub(super) steps: i64,
+}
+
 fn hit_target(hits: &Range<u64>, current: u64, backwards: bool) -> Option<u64> {
     if hits.is_empty() {
         return None;
@@ -323,10 +331,17 @@ impl Desk {
     }
 
     fn submit_lookup(&mut self, backwards: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(r) = &self.review else { return };
-        if self.query.marked.is_some() || self.query.error.is_some() || self.searching() {
+        if self.query.marked.is_some() || self.query.error.is_some() {
             return;
         }
+        if let Some(search) = &mut self.search {
+            if search.owner.is_focused(w) {
+                search.steps = search.steps.saturating_add(if backwards { -1 } else { 1 });
+                return;
+            }
+            self.cancel_navigation();
+        }
+        let Some(r) = &self.review else { return };
         match r.lookup {
             Some(Mode::Key) => {
                 if let Some(hits) = &r.hits {
@@ -335,6 +350,20 @@ impl Desk {
                     }
                 } else if let Some(values) = key_parts(&self.query.value, r.comparison.keys.len()) {
                     self.navigate(Navigation::Find { values, backwards }, cx);
+                }
+                if self.searching() {
+                    let owner = w.focused(cx).unwrap_or_else(|| self.focus.clone());
+                    let blur = cx.on_blur(&owner, w, |view, w, cx| {
+                        if view.search.as_ref().is_some_and(|s| !s.owner.is_focused(w)) {
+                            view.cancel_navigation();
+                            cx.notify();
+                        }
+                    });
+                    self.search = Some(Search {
+                        owner,
+                        _blur: blur,
+                        steps: 0,
+                    });
                 }
             }
             Some(Mode::Ordinal) => {

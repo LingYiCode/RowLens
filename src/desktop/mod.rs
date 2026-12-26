@@ -153,6 +153,7 @@ struct Desk {
     // Keep the worker ahead of any borrowed temporary directory at drop.
     job: Option<Job>,
     pending_navigation: Option<work::Navigation>,
+    search: Option<lookup::Search>,
     sample: Option<TempDir>,
     sources: [Option<Source>; 2],
     order: key_model::KeyOrder,
@@ -243,6 +244,7 @@ impl Desk {
             font,
             job: None,
             pending_navigation: None,
+            search: None,
             sample: None,
             sources: [None, None],
             order: key_model::KeyOrder::default(),

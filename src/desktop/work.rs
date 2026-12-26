@@ -62,7 +62,6 @@ impl Navigation {
         comparison: &Comparison,
         kind: Option<Kind>,
         current: u64,
-        visible: Range<u64>,
         stop: &AtomicBool,
     ) -> anyhow::Result<Output> {
         match self {
@@ -83,19 +82,12 @@ impl Navigation {
                 };
                 load_page(comparison, new_kind, target, false, hits, stop)
             }
-            Self::Find { values, backwards } => {
-                let Some(hits) = comparison.find_key(kind, &values)? else {
-                    return Ok(Output::NoMatch);
-                };
-                let target = if backwards { hits.end - 1 } else { hits.start };
-                if visible.contains(&target) {
-                    return Ok(Output::Located {
-                        index: (target - visible.start) as usize,
-                        hits,
-                    });
-                }
-                load_page(comparison, kind, target, false, Some(hits), stop)
-            }
+            // Defer page I/O until the UI has folded every queued keystroke
+            // into the final destination in this range.
+            Self::Find { values, backwards } => Ok(Output::Found {
+                hits: comparison.find_key(kind, &values)?.unwrap_or(0..0),
+                backwards,
+            }),
         }
     }
 }
@@ -110,12 +102,19 @@ pub(super) enum Output {
         index: usize,
         hits: Option<Range<u64>>,
     },
-    Located {
-        index: usize,
+    Found {
         hits: Range<u64>,
+        backwards: bool,
     },
-    NoMatch,
     Export(PathBuf),
+}
+
+fn shifted_hit(hits: &Range<u64>, base: u64, steps: i64) -> Option<u64> {
+    if !hits.contains(&base) {
+        return None;
+    }
+    let offset = i128::from(base - hits.start) + i128::from(steps);
+    Some(hits.start + offset.rem_euclid(i128::from(hits.end - hits.start)) as u64)
 }
 
 pub(super) struct Job {
@@ -236,13 +235,19 @@ impl Desk {
             // Even a completed read can arrive after a newer query, category,
             // row click or jump. Discard the entire result, including errors.
             if let Some(next) = self.pending_navigation.take() {
-                self.navigate(next, cx);
+                self.resume_navigation(next, cx);
+                if !self.searching() {
+                    self.search = None;
+                }
             }
             cx.notify();
             return false;
         }
         let exporting = job.mode == TaskType::Export;
         drop(job);
+        let mut search = self.search.take();
+        let steps = search.as_mut().map_or(0, |s| std::mem::take(&mut s.steps));
+        let mut follow = None;
         match result {
             Ok(Output::Export(path)) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -273,29 +278,47 @@ impl Desk {
                 rows,
                 kind,
                 offset,
-                index,
+                mut index,
                 hits,
             }) => {
                 if let Some(r) = &mut self.review {
+                    if steps != 0
+                        && let Some(range) = &r.hits
+                        && let Some(target) = shifted_hit(range, offset + index as u64, steps)
+                    {
+                        if (offset..offset + rows.len() as u64).contains(&target) {
+                            index = (target - offset) as usize;
+                        } else {
+                            follow = Some(target);
+                        }
+                    }
                     // A filter read may finish after the user edits or closes
                     // the query. In that case only the page remains relevant.
-                    let accept_hits = r.kind == kind || r.hits.is_some();
-                    r.set_page(rows, kind, offset, index);
-                    if accept_hits && hits.is_some() {
-                        r.hits = hits;
+                    if follow.is_none() {
+                        let accept_hits = r.kind == kind || r.hits.is_some();
+                        r.set_page(rows, kind, offset, index);
+                        if accept_hits && hits.is_some() {
+                            r.hits = hits;
+                        }
                     }
                 }
             }
-            Ok(Output::Located { index, hits }) => {
+            Ok(Output::Found { hits, backwards }) => {
                 if let Some(r) = &mut self.review {
+                    let base = if backwards {
+                        hits.end.saturating_sub(1)
+                    } else {
+                        hits.start
+                    };
+                    follow = shifted_hit(&hits, base, steps);
                     r.hits = Some(hits);
-                    r.select(index);
                 }
             }
-            Ok(Output::NoMatch) => {
-                if let Some(r) = &mut self.review {
-                    r.hits = Some(0..0);
-                }
+        }
+        if let Some(target) = follow {
+            self.resume_navigation(Navigation::Hit(target), cx);
+            if self.searching() {
+                self.search = search;
             }
         }
         cx.notify();
@@ -337,6 +360,7 @@ impl Desk {
     }
 
     pub(super) fn cancel_navigation(&mut self) {
+        self.search = None;
         self.pending_navigation = None;
         if let Some(job) = &self.job
             && matches!(job.mode, TaskType::Fetch | TaskType::Search)
@@ -350,6 +374,12 @@ impl Desk {
             return;
         }
         self.cancel_navigation();
+        self.resume_navigation(request, cx);
+    }
+
+    // A queued request supersedes a stopped worker. Its own accumulated
+    // steps remain valid and must not be cleared a second time.
+    fn resume_navigation(&mut self, request: Navigation, cx: &mut Context<Self>) {
         let Some(r) = &mut self.review else {
             return;
         };
@@ -376,7 +406,7 @@ impl Desk {
         let comparison = r.comparison.clone();
         let current = r.position();
         self.launch(request.mode(), cx, move |stop, _| {
-            request.resolve(&comparison, kind, current, visible, stop)
+            request.resolve(&comparison, kind, current, stop)
         });
     }
 
@@ -542,6 +572,57 @@ fn page_containing<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_hits_wrap_inside_the_matching_range_without_overflow() {
+        let hits = 99..245;
+        assert_eq!(shifted_hit(&hits, 99, 2), Some(101));
+        assert_eq!(shifted_hit(&hits, 244, -145), Some(99));
+        assert_eq!(shifted_hit(&hits, 99, -1), Some(244));
+        assert_eq!(shifted_hit(&hits, 244, 292), Some(244));
+        assert_eq!(shifted_hit(&(0..0), 0, 1), None);
+        assert_eq!(shifted_hit(&(2..3), 2, i64::MIN), Some(2));
+        assert_eq!(shifted_hit(&(0..u64::MAX), u64::MAX - 1, 2), Some(1));
+        assert_eq!(shifted_hit(&(5..7), 5, i64::MAX), Some(6));
+    }
+
+    #[test]
+    fn a_single_range_lookup_can_land_on_other_pages_in_both_directions() {
+        use reconcile::Input;
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.csv");
+        let b = dir.path().join("b.csv");
+        std::fs::write(&a, format!("id,value\n{}", "same,old\n".repeat(231))).unwrap();
+        std::fs::write(&b, "id,value\n").unwrap();
+        let opts = Options::new(Input::new(a), Input::new(b), vec!["id".into()]);
+        let stop = AtomicBool::new(false);
+        let result = reconcile::compare(&opts, &stop, |_| {}).unwrap();
+        let Output::Found { hits, .. } = (Navigation::Find {
+            values: vec!["same".into()],
+            backwards: false,
+        })
+        .resolve(&result, None, 0, &stop)
+        .unwrap() else {
+            panic!("missing range")
+        };
+        assert_eq!(hits, 0..231);
+        for (base, steps, expected) in [(0, 102, 102), (102, -103, 230), (230, 3, 2)] {
+            let target = shifted_hit(&hits, base, steps).unwrap();
+            let Output::Page {
+                rows,
+                offset,
+                index,
+                ..
+            } = Navigation::Hit(target)
+                .resolve(&result, None, 0, &stop)
+                .unwrap()
+            else {
+                panic!("missing page")
+            };
+            assert_eq!(offset + index as u64, expected);
+            assert_eq!(rows[index].left.as_ref().unwrap().record, expected + 2);
+        }
+    }
 
     #[test]
     fn arbitrary_seeks_and_previous_pages_respect_short_segments() {

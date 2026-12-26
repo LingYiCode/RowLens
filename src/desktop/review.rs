@@ -955,7 +955,7 @@ mod tests {
     }
 
     #[test]
-    fn local_hits_keep_the_loaded_page_and_external_hits_fetch_the_target_page() {
+    fn range_lookup_defers_page_io_until_the_target_is_known() {
         use super::super::work::{Navigation, Output};
         let r = sample_review();
         let find = |term: &str, backwards| {
@@ -963,27 +963,30 @@ mod tests {
                 values: vec![term.into()],
                 backwards,
             }
-            .resolve(&r.comparison, None, 0, 0..3, &AtomicBool::new(false))
+            .resolve(&r.comparison, None, 0, &AtomicBool::new(false))
             .unwrap()
         };
-        let Output::Located { index, hits } = find("SO-240108", false) else {
-            panic!("expected an in-page result")
+        let Output::Found { hits, .. } = find("SO-240108", false) else {
+            panic!("expected a local range")
         };
-        assert_eq!(index, 0);
         assert_eq!(hits, 0..1);
-        let Output::Page {
-            index, hits, rows, ..
-        } = find("SO-240112", true)
+        let Output::Found { hits, backwards } = find("SO-240112", true) else {
+            panic!("expected an off-page range")
+        };
+        assert!(backwards);
+        assert_eq!(hits, 3..6);
+        let Output::Page { index, rows, .. } = Navigation::Hit(hits.end - 1)
+            .resolve(&r.comparison, None, 0, &AtomicBool::new(false))
+            .unwrap()
         else {
             panic!("expected another page")
         };
         assert_eq!(index, 5);
-        assert_eq!(hits, Some(3..6));
         assert_eq!(rows[index].right.as_ref().unwrap().record, 10);
-        assert!(matches!(find("SO-240000", false), Output::NoMatch));
+        assert!(matches!(find("SO-240000", false), Output::Found { hits, .. } if hits.is_empty()));
         assert!(
             Navigation::Hit(5)
-                .resolve(&r.comparison, None, 0, 0..3, &AtomicBool::new(true))
+                .resolve(&r.comparison, None, 0, &AtomicBool::new(true))
                 .is_err()
         );
     }
