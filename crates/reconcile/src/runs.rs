@@ -193,43 +193,55 @@ impl Plan {
 
 type Head = Reverse<(Vec<u8>, usize, usize)>;
 
+// Field order matters on Windows: close the file before removing its TempPath,
+// including when the merge exits early after cancellation or an I/O error.
+struct Source {
+    reader: blocks::Reader<Transfer>,
+    run: Run,
+}
+
+impl Source {
+    fn open(run: Run) -> Result<Self> {
+        let file = Transfer::new(File::open(&run.path)?, "临时排序文件读取");
+        Ok(Self {
+            reader: blocks::Reader::new(file, run.plain_crc),
+            run,
+        })
+    }
+}
+
 pub(crate) struct Stream {
     heap: BinaryHeap<Head>,
-    readers: Vec<blocks::Reader<Transfer>>,
-    // Delete run files after the readers close, including on cancellation.
-    runs: Vec<Run>,
+    // Heap entries use stable slot indices even after a source is exhausted.
+    sources: Vec<Option<Source>>,
 }
 
 impl Stream {
     fn open(runs: Vec<Run>) -> Result<Self> {
         let mut s = Self {
             heap: BinaryHeap::new(),
-            readers: Vec::new(),
-            runs,
+            sources: Vec::with_capacity(runs.len()),
         };
-        for i in 0..s.runs.len() {
-            s.readers.push(blocks::Reader::new(
-                Transfer::new(File::open(&s.runs[i].path)?, "临时排序文件读取"),
-                s.runs[i].plain_crc,
-            ));
+        for (i, run) in runs.into_iter().enumerate() {
+            s.sources.push(Some(Source::open(run)?));
             s.read_head(i, Vec::new())?;
         }
         Ok(s)
     }
 
     fn read_head(&mut self, idx: usize, mut tag: Vec<u8>) -> Result<()> {
-        let reader = &mut self.readers[idx];
-        // Check the trusted row count too. Removing a complete terminal
-        // block must never turn into a successful partial comparison.
-        let remaining = &mut self.runs[idx].rows;
-        if *remaining == 0 {
-            return if reader.is_empty()? {
-                Ok(())
-            } else {
-                Err(bad_index())
-            };
+        let source = self.sources[idx].as_mut().ok_or_else(bad_index)?;
+        // Release only after consuming every expected packet and verifying the
+        // stream checksum and end of file, including a trailing partial block.
+        if source.run.rows == 0 {
+            if !source.reader.is_empty()? {
+                return Err(bad_index());
+            }
+            self.sources[idx] = None;
+            return Ok(());
         }
-        *remaining -= 1;
+        source.run.rows -= 1;
+        let reader = &mut source.reader;
         let mut sizes = [0u8; 8];
         reader.read_exact(&mut sizes)?;
         let tag_len = u32::from_le_bytes(sizes[..4].try_into().unwrap()) as usize;
@@ -253,7 +265,11 @@ impl Stream {
             return Ok(false);
         };
         packet.cells.resize(payload_len, 0);
-        self.readers[idx].read_exact(&mut packet.cells)?;
+        self.sources[idx]
+            .as_mut()
+            .ok_or_else(bad_index)?
+            .reader
+            .read_exact(&mut packet.cells)?;
         let old = std::mem::replace(&mut packet.tag, tag);
         self.read_head(idx, old)?;
         Ok(true)
@@ -273,6 +289,38 @@ mod tests {
         write_packet(&mut writer, &packet).unwrap();
         run.plain_crc = blocks::finish(writer).unwrap();
         run
+    }
+
+    #[test]
+    fn exhausts_and_closes_each_source_before_releasing_its_own_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let keep = dir.path().join("unrelated");
+        std::fs::write(&keep, b"untouched").unwrap();
+        let runs = [3, 1, 2].map(|id| one(dir.path(), id, id % 2 == 1));
+        let paths = runs.each_ref().map(|run| run.path.to_path_buf());
+        let mut stream = Stream::open(runs.into()).unwrap();
+        let mut packet = Packet::default();
+        assert!(paths.iter().all(|p| p.exists()));
+        for (i, idx) in [1, 2, 0].into_iter().enumerate() {
+            assert!(stream.read(&mut packet).unwrap());
+            assert_eq!(packet.cells[0], i as u8 + 1);
+            assert!(!paths[idx].exists());
+            assert_eq!(paths.iter().filter(|p| p.exists()).count(), 2 - i);
+        }
+        assert!(!stream.read(&mut packet).unwrap());
+        assert_eq!(std::fs::read(keep).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn failed_verification_does_not_release_an_active_source_as_consumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bad = one(dir.path(), 1, false);
+        bad.plain_crc = bad.plain_crc.map(|crc| crc ^ 1);
+        let mut stream = Stream::open(vec![bad, one(dir.path(), 2, true)]).unwrap();
+        assert!(stream.read(&mut Packet::default()).is_err());
+        assert_eq!(dir.path().read_dir().unwrap().count(), 2);
+        drop(stream);
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
     }
 
     #[test]
