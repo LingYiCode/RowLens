@@ -1,0 +1,832 @@
+//! Paged difference browser with an independent, virtualized field inspector.
+use std::{cell::Cell, collections::HashMap, sync::Arc, time::Duration};
+
+use gpui::{
+    ClipboardItem, Context, Div, FontWeight, ScrollStrategy, UniformListScrollHandle, Window, div,
+    prelude::*, px, relative, rgb, uniform_list,
+};
+use reconcile::{Comparison, Difference, Kind, Row};
+
+use super::{Desk, dialogs::Dialog, icons as i, style::*};
+
+const FILTERS: [Option<Kind>; 5] = [
+    None,
+    Some(Kind::Changed),
+    Some(Kind::Added),
+    Some(Kind::Removed),
+    Some(Kind::Conflict),
+];
+
+fn palette(kind: Option<Kind>) -> (u32, u32, &'static [u8]) {
+    match kind {
+        Some(Kind::Changed) => (PURPLE, LILAC, i::PENCIL_LINE),
+        Some(Kind::Added) => (GREEN, MINT, i::PLUS),
+        Some(Kind::Removed) => (RED, ROSE, i::MINUS),
+        Some(Kind::Conflict) => (AMBER, SAND, i::CIRCLE_ALERT),
+        None => (INK, FAINT, i::ROWS3),
+    }
+}
+
+fn badge(kind: Kind) -> Div {
+    let (fg, bg, glyph) = palette(Some(kind));
+    row()
+        .flex_none()
+        .rounded(px(6.))
+        .bg(rgb(bg))
+        .text_color(rgb(fg))
+        .gap(px(4.))
+        .px(px(7.))
+        .h(px(24.))
+        .child(icon(glyph, 13.).text_color(rgb(fg)))
+        .child(text(kind.label(), 12., fg).font_weight(FontWeight::MEDIUM))
+}
+
+fn record_label(row: Option<&Row>) -> String {
+    row.map_or_else(
+        || "无对应记录".into(),
+        |r| format!("第 {} 行", number(r.record)),
+    )
+}
+
+fn source_row(row: &Difference) -> Option<&Row> {
+    row.left.as_ref().or(row.right.as_ref())
+}
+
+pub(super) struct Review {
+    pub(super) comparison: Arc<Comparison>,
+    pub(super) rows: Vec<Difference>,
+    pub(super) kind: Option<Kind>,
+    pub(super) offset: u64,
+    pub(super) selected: usize,
+    pub(super) scroll: UniformListScrollHandle,
+    pub(super) painted: Cell<bool>,
+    // Remember the real starts of visited pages. A page of wide records may
+    // hit the byte limit before reaching the nominal row count.
+    previous: Vec<u64>,
+    key_indices: Vec<usize>,
+    changed_only: bool,
+    detail_scroll: UniformListScrollHandle,
+    took: Duration,
+}
+
+impl Review {
+    pub(super) fn new(comparison: Arc<Comparison>, rows: Vec<Difference>, took: Duration) -> Self {
+        let by_name: HashMap<_, _> = comparison
+            .headers
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.as_str(), i))
+            .collect();
+        let key_indices = comparison
+            .keys
+            .iter()
+            .filter_map(|n| by_name.get(n.as_str()).copied())
+            .collect();
+        Self {
+            comparison,
+            rows,
+            took,
+            kind: None,
+            offset: 0,
+            selected: 0,
+            scroll: Default::default(),
+            previous: Vec::new(),
+            key_indices,
+            changed_only: false,
+            detail_scroll: Default::default(),
+            painted: Cell::new(false),
+        }
+    }
+
+    pub(super) fn set_page(&mut self, rows: Vec<Difference>, kind: Option<Kind>, offset: u64) {
+        if offset == 0 || self.kind != kind {
+            self.previous.clear();
+        } else if offset > self.offset {
+            self.previous.push(self.offset);
+        } else {
+            self.previous.pop();
+        }
+        self.rows = rows;
+        self.kind = kind;
+        self.offset = offset;
+        self.scroll = Default::default();
+        self.select(0);
+    }
+
+    fn select(&mut self, ix: usize) {
+        self.selected = ix;
+        self.painted.set(false);
+        self.detail_scroll = Default::default();
+        if !self.rows.is_empty() {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+    }
+
+    fn next_offset(&self) -> Option<u64> {
+        let end = self.offset + self.rows.len() as u64;
+        (end < self.comparison.summary.count(self.kind) && !self.rows.is_empty()).then_some(end)
+    }
+
+    pub(super) fn current(&self) -> Option<&Difference> {
+        self.rows.get(self.selected)
+    }
+
+    fn record_key(&self, change: &Difference, display: bool) -> String {
+        let Some(row) = source_row(change) else {
+            return String::new();
+        };
+        let limit = if display { 4 } else { usize::MAX };
+        let mut key = self
+            .key_indices
+            .iter()
+            .take(limit)
+            .map(|&index| {
+                let s = row.values.get(index).map_or("", String::as_str);
+                if !display {
+                    s.to_string()
+                } else if s.is_empty() {
+                    "空值".into()
+                } else {
+                    compact(s, 65)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(if display { "  /  " } else { "\t" });
+        if self.key_indices.len() > limit {
+            key.push_str("  /  …");
+        }
+        key
+    }
+
+    pub(super) fn field_name(&self, index: usize) -> String {
+        self.comparison.headers.get(index).map_or_else(
+            || format!("额外列 {}", index + 1 - self.comparison.headers.len()),
+            |s| compact(s, 128),
+        )
+    }
+
+    pub(super) fn field_values(&self, index: usize) -> [Option<&str>; 2] {
+        let row = self.current();
+        [
+            row.and_then(|d| d.left.as_ref()),
+            row.and_then(|d| d.right.as_ref()),
+        ]
+        .map(|r| r.and_then(|r| r.values.get(index)).map(String::as_str))
+    }
+
+    fn description(&self, d: &Difference) -> String {
+        match d.kind {
+            Kind::Changed => {
+                let mut names = d
+                    .changed
+                    .iter()
+                    .take(3)
+                    .map(|&i| self.field_name(i))
+                    .collect::<Vec<_>>()
+                    .join("、");
+                if d.changed.len() > 3 {
+                    names.push_str(&format!(" 等 {} 列", d.changed.len()));
+                }
+                names
+            }
+            Kind::Added => format!("新表 · {}", record_label(d.right.as_ref())),
+            Kind::Removed => format!("原表 · {}", record_label(d.left.as_ref())),
+            Kind::Conflict => format!(
+                "{} · {} · {}",
+                if d.left.is_some() { "原表" } else { "新表" },
+                record_label(source_row(d)),
+                compact(&d.issue, 55)
+            ),
+        }
+    }
+}
+
+impl Desk {
+    pub(super) fn edit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.job.is_some() || self.native_dialog {
+            return;
+        }
+        self.review = None;
+        self.notice = None;
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+
+    fn copy_key(&mut self, cx: &mut Context<Self>) {
+        let Some(r) = &self.review else { return };
+        if let Some(d) = r.current() {
+            cx.write_to_clipboard(ClipboardItem::new_string(r.record_key(d, false)));
+            self.notice("已复制匹配键", None, cx);
+        }
+    }
+
+    fn move_row(&mut self, forward: bool, page: bool, cx: &mut Context<Self>) {
+        let Some(r) = &mut self.review else { return };
+        if self.job.is_some() || r.rows.is_empty() {
+            return;
+        }
+        if page || (forward && r.selected + 1 == r.rows.len()) || (!forward && r.selected == 0) {
+            let offset = if forward {
+                r.next_offset()
+            } else {
+                r.previous.last().copied()
+            };
+            if let Some(next) = offset {
+                let kind = r.kind;
+                self.fetch(kind, next, !forward && !page, cx);
+            }
+        } else {
+            r.select(if forward {
+                r.selected + 1
+            } else {
+                r.selected - 1
+            });
+            cx.notify();
+        }
+    }
+
+    pub(super) fn review_key(
+        &mut self,
+        key: &str,
+        cmd: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match key {
+            "e" if cmd => self.open_export(w, cx),
+            "c" if cmd => self.copy_key(cx),
+            "escape" => self.edit(w, cx),
+            "up" | "down" | "pageup" | "pagedown" => {
+                self.focus.focus(w, cx);
+                self.move_row(key.ends_with("down"), key.starts_with("page"), cx);
+            }
+            "home" | "end"
+                if let Some(r) = self.review.as_mut()
+                    && !r.rows.is_empty() =>
+            {
+                r.select(if key == "home" { 0 } else { r.rows.len() - 1 });
+                cx.notify();
+            }
+            "1" | "2" | "3" | "4" | "5" if !cmd => {
+                self.fetch(FILTERS[(key.as_bytes()[0] - b'1') as usize], 0, false, cx);
+            }
+            _ => (),
+        }
+    }
+
+    pub(super) fn results_view(&self, r: &Review, cx: &mut Context<Self>) -> Div {
+        let summary = r.comparison.summary;
+        let overview = row()
+            .gap(px(10.))
+            .flex_none()
+            .children(self.sources.iter().enumerate().filter_map(|(index, slot)| {
+                let s = slot.as_ref()?;
+                let total = if index == 0 {
+                    summary.left_rows
+                } else {
+                    summary.right_rows
+                };
+                Some(
+                    row()
+                        .gap(px(8.))
+                        .when(index == 1, |d| {
+                            d.child(icon(i::ARROW_RIGHT, 16.).text_color(rgb(MUTED)))
+                        })
+                        .child(tag(if index == 0 { "A" } else { "B" }, index))
+                        .child(title(s.name(), 15.).truncate())
+                        .child(text(format!("{} 行", number(total)), 13., MUTED).flex_none()),
+                )
+            }))
+            .child(div().flex_1())
+            .child(
+                row()
+                    .flex_none()
+                    .gap(px(6.))
+                    .text_color(rgb(GREEN))
+                    .child(icon(i::CHECK_CHECK, 16.).text_color(rgb(GREEN)))
+                    .child(text(
+                        format!("相同 {} 条", number(summary.unchanged)),
+                        13.,
+                        TEXT,
+                    )),
+            )
+            .when(!self.compact, |d| {
+                d.child(rule().mx(px(3.)))
+                    .child(icon(i::CLOCK3, 15.).text_color(rgb(MUTED)))
+                    .child(text(elapsed(r.took), 13., MUTED).flex_none())
+            });
+        let panel = col()
+            .flex_1()
+            .w_full()
+            .gap(px(if self.compact { 10. } else { 17. }))
+            .p(px(if self.compact { 14. } else { 22. }))
+            .child(overview);
+        if summary.total_differences() == 0 {
+            return panel.child(
+                col()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(13.))
+                    .child(icon(i::FILE_CHECK2, 48.).text_color(rgb(GREEN)))
+                    .child(title("两份表格完全一致", 22.))
+                    .child(text(
+                        "按所选匹配列核对后，没有发现差异或需确认的记录。",
+                        14.,
+                        MUTED,
+                    ))
+                    .child(
+                        button("new-check")
+                            .mt(px(10.))
+                            .child("新建对账")
+                            .on_click(cx.listener(|view, _, _, cx| view.reset(cx))),
+                    ),
+            );
+        }
+        let tabs = row()
+            .flex_none()
+            .gap(px(if self.compact { 3. } else { 7. }))
+            .children(FILTERS.iter().copied().enumerate().map(|(index, kind)| {
+                let (fg, bg, glyph) = palette(kind);
+                let label = kind.map_or("全部差异", Kind::label);
+                let count = number(summary.count(kind));
+                let active = kind == r.kind;
+                clickable(("filter", index))
+                    .h(px(37.))
+                    .gap(px(7.))
+                    .px(px(if self.compact { 8. } else { 12. }))
+                    .border_1()
+                    .rounded(px(8.))
+                    .text_color(rgb(if active { PAPER } else { fg }))
+                    .border_color(rgb(if active { INK } else { LINE }))
+                    .bg(rgb(if active { INK } else { PAPER }))
+                    .hover(move |s| {
+                        s.bg(rgb(if active { INK } else { bg }))
+                            .border_color(rgb(fg))
+                    })
+                    .child(icon(glyph, 15.).text_color(rgb(if active { PAPER } else { fg })))
+                    .child(
+                        text(label, 13., if active { PAPER } else { TEXT })
+                            .font_weight(FontWeight::MEDIUM)
+                            .flex_none(),
+                    )
+                    .child(
+                        text(count.clone(), 13., if active { PAPER } else { fg })
+                            .truncate()
+                            .bg(rgb(if active { 0x36514b } else { bg }))
+                            .rounded(px(5.))
+                            .px(px(6.)),
+                    )
+                    .tooltip(tip(format!("{label} {count}   ·   {}", index + 1)))
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        app.focus.focus(w, cx);
+                        app.fetch(kind, 0, false, cx);
+                    }))
+            }))
+            .when(!self.compact, |tabs| {
+                tabs.child(div().flex_1())
+                    .child(icon(i::KEY_ROUND, 15.).text_color(rgb(MUTED)))
+                    .child(
+                        text(self.key_description(), 13., TEXT)
+                            .truncate()
+                            .max_w(px(260.)),
+                    )
+            });
+        panel.child(tabs).child(
+            row()
+                .flex_1()
+                .min_h_0()
+                .gap(px(if self.compact { 10. } else { 16. }))
+                .child(self.record_list(r, cx))
+                .child(self.inspector(r, cx)),
+        )
+    }
+
+    fn record_list(&self, r: &Review, cx: &mut Context<Self>) -> Div {
+        let first = if r.rows.is_empty() { 0 } else { r.offset + 1 };
+        let end = r.offset + r.rows.len() as u64;
+        let total = r.comparison.summary.count(r.kind);
+        let prev = !r.previous.is_empty();
+        let next = r.next_offset().is_some();
+        col()
+            .h_full()
+            .flex_1()
+            .bg(rgb(PAPER))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .overflow_hidden()
+            .child(
+                row()
+                    .flex_none()
+                    .h(px(41.))
+                    .bg(rgb(0xedf2ef))
+                    .gap(px(9.))
+                    .px(px(16.))
+                    .child(text("匹配键", 13., TEXT).flex_1())
+                    .child(text("类型", 13., TEXT).w(px(76.)))
+                    .child(text("差异摘要", 13., TEXT).flex_1()),
+            )
+            .when(r.rows.is_empty(), |d| {
+                d.child(
+                    row()
+                        .flex_1()
+                        .justify_center()
+                        .child(text("该分类没有记录", 14., MUTED)),
+                )
+            })
+            .when(!r.rows.is_empty(), |d| {
+                d.child(
+                    uniform_list(
+                        "differences",
+                        r.rows.len(),
+                        cx.processor(|app, range: std::ops::Range<usize>, _, cx| {
+                            let Some(r) = &app.review else { return vec![] };
+                            range.map(|ix| app.record_item(r, ix, cx)).collect()
+                        }),
+                    )
+                    .track_scroll(&r.scroll)
+                    .with_decoration(super::scroll::Scrollbar::new(&r.scroll, cx))
+                    .flex_1()
+                    .min_h_0()
+                    .w_full(),
+                )
+            })
+            .child(
+                row()
+                    .flex_none()
+                    .h(px(46.))
+                    .px(px(10.))
+                    .gap(px(3.))
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .child(
+                        text(
+                            format!("{}–{}  /  {} 条", number(first), number(end), number(total)),
+                            13.,
+                            MUTED,
+                        )
+                        .ml(px(6.))
+                        .truncate()
+                        .flex_1(),
+                    )
+                    .child(
+                        symbol("first", i::CHEVRONS_LEFT, "回到首页")
+                            .opacity(if prev { 1. } else { 0.3 })
+                            .when(prev, |b| {
+                                b.on_click(cx.listener(|app, _, _, cx| {
+                                    if let Some(r) = &app.review {
+                                        app.fetch(r.kind, 0, false, cx)
+                                    }
+                                }))
+                            }),
+                    )
+                    .child(
+                        symbol("previous", i::CHEVRON_LEFT, "上一页   Page Up")
+                            .opacity(if prev { 1. } else { 0.3 })
+                            .when(prev, |b| {
+                                b.on_click(
+                                    cx.listener(|app, _, _, cx| app.move_row(false, true, cx)),
+                                )
+                            }),
+                    )
+                    .child(
+                        symbol("next", i::CHEVRON_RIGHT, "下一页   Page Down")
+                            .opacity(if next { 1. } else { 0.3 })
+                            .when(next, |b| {
+                                b.on_click(
+                                    cx.listener(|app, _, _, cx| app.move_row(true, true, cx)),
+                                )
+                            }),
+                    ),
+            )
+    }
+
+    fn record_item(&self, r: &Review, index: usize, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let d = &r.rows[index];
+        let selected = index == r.selected;
+        let key = r.record_key(d, true);
+        let summary = r.description(d);
+        if selected {
+            r.painted.set(true);
+        }
+        row()
+            .id(("record", index))
+            .w_full()
+            .cursor_pointer()
+            .h(px(if self.compact { 37. } else { 42. }))
+            .border_b_1()
+            .border_color(rgb(FAINT))
+            .bg(rgb(if selected { 0xe9f6f0 } else { PAPER }))
+            .when(!selected, |d| d.hover(|s| s.bg(rgb(CANVAS))))
+            .child(
+                div()
+                    .w(px(3.))
+                    .h_full()
+                    .when(selected, |d| d.bg(rgb(GREEN))),
+            )
+            .child(
+                row()
+                    .flex_1()
+                    .gap(px(9.))
+                    .pl(px(13.))
+                    .pr(px(16.))
+                    .child(
+                        text(key.clone(), 14., if selected { GREEN } else { INK })
+                            .truncate()
+                            .flex_1()
+                            .font_weight(if selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            }),
+                    )
+                    .child(row().w(px(76.)).child(badge(d.kind)))
+                    .child(text(summary.clone(), 13., TEXT).flex_1().truncate()),
+            )
+            .tooltip(tip(format!("{key}   ·   {summary}")))
+            .on_click(cx.listener(move |view, _, w, cx| {
+                if let Some(r) = &mut view.review
+                    && index < r.rows.len()
+                {
+                    r.select(index);
+                    view.focus.focus(w, cx);
+                    cx.notify();
+                }
+            }))
+    }
+
+    fn inspector(&self, r: &Review, cx: &mut Context<Self>) -> Div {
+        let base = col()
+            .h_full()
+            .w(relative(if self.compact { 0.49 } else { 0.46 }))
+            .flex_none()
+            .bg(rgb(PAPER))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .overflow_hidden();
+        let Some(change) = r.current() else {
+            return base
+                .justify_center()
+                .items_center()
+                .gap(px(12.))
+                .child(icon(i::LIST_CHECKS, 30.).text_color(rgb(MUTED)))
+                .child(text("从左侧选择一条记录查看详情", 14., MUTED));
+        };
+        let only = change.kind == Kind::Changed && r.changed_only;
+        let count = if only {
+            change.changed.len()
+        } else {
+            r.comparison
+                .headers
+                .len()
+                .max(source_row(change).map_or(0, |r| r.values.len()))
+        };
+        base.child(
+            col()
+                .flex_none()
+                .gap(px(8.))
+                .px(px(16.))
+                .py(px(if self.compact { 9. } else { 13. }))
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(title(r.record_key(change, true), 17.).truncate())
+                        .child(
+                            symbol("copy-key", i::COPY, "复制匹配键")
+                                .on_click(cx.listener(|app, _, _, cx| app.copy_key(cx))),
+                        )
+                        .child(div().flex_1())
+                        .child(badge(change.kind)),
+                )
+                .when(change.kind == Kind::Changed, |d| {
+                    d.child(
+                        row()
+                            .justify_between()
+                            .child(text(
+                                format!("{} 个字段有变化", change.changed.len()),
+                                13.,
+                                MUTED,
+                            ))
+                            .child(
+                                clickable("only-changed")
+                                    .gap(px(6.))
+                                    .rounded(px(4.))
+                                    .px(px(3.))
+                                    .child(check(only))
+                                    .child(text("只看变化", 13., TEXT))
+                                    .on_click(cx.listener(|app, _, _, cx| {
+                                        if let Some(r) = &mut app.review {
+                                            r.changed_only = !r.changed_only;
+                                            r.detail_scroll = Default::default();
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    )
+                })
+                .when(change.kind == Kind::Conflict, |d| {
+                    d.child(
+                        row()
+                            .gap(px(6.))
+                            .bg(rgb(SAND))
+                            .p(px(8.))
+                            .rounded(px(7.))
+                            .child(icon(i::CIRCLE_ALERT, 16.).text_color(rgb(AMBER)))
+                            .child(text(compact(&change.issue, 128), 13., AMBER)),
+                    )
+                }),
+        )
+        .child(
+            row()
+                .flex_none()
+                .h(px(38.))
+                .bg(rgb(0xedf2ef))
+                .px(px(14.))
+                .gap(px(6.))
+                .child(text("字段", 13., TEXT).w(relative(0.24)))
+                .child(
+                    text(
+                        format!("A   {}", record_label(change.left.as_ref())),
+                        13.,
+                        PURPLE,
+                    )
+                    .flex_1()
+                    .truncate(),
+                )
+                .child(
+                    text(
+                        format!("B   {}", record_label(change.right.as_ref())),
+                        13.,
+                        GREEN,
+                    )
+                    .flex_1()
+                    .truncate(),
+                ),
+        )
+        .child(
+            uniform_list(
+                "detail",
+                count,
+                cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
+                    let Some(r) = &app.review else { return vec![] };
+                    let Some(change) = r.current() else {
+                        return vec![];
+                    };
+                    range
+                        .map(|idx| {
+                            let index = if only { change.changed[idx] } else { idx };
+                            app.field_item(r, index, change.changed.contains(&index), cx)
+                        })
+                        .collect()
+                }),
+            )
+            .track_scroll(&r.detail_scroll)
+            .with_decoration(super::scroll::Scrollbar::new(&r.detail_scroll, cx))
+            .flex_1()
+            .min_h_0()
+            .w_full(),
+        )
+        .child(
+            row()
+                .flex_none()
+                .h(px(46.))
+                .border_t_1()
+                .border_color(rgb(LINE))
+                .px(px(12.))
+                .gap(px(6.))
+                .child(
+                    text("点击字段查看或复制原值", 12., MUTED)
+                        .truncate()
+                        .flex_1(),
+                )
+                .child(
+                    symbol("row-up", i::ARROW_UP, "上一条记录   ↑")
+                        .on_click(cx.listener(|app, _, _, cx| app.move_row(false, false, cx))),
+                )
+                .child(
+                    symbol("row-down", i::ARROW_DOWN, "下一条记录   ↓")
+                        .on_click(cx.listener(|app, _, _, cx| app.move_row(true, false, cx))),
+                ),
+        )
+    }
+
+    fn field_item(
+        &self,
+        r: &Review,
+        index: usize,
+        changed: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let values = r.field_values(index);
+        row()
+            .id(("field", index))
+            .w_full()
+            .cursor_pointer()
+            .gap(px(6.))
+            .px(px(14.))
+            .h(px(if self.compact { 39. } else { 47. }))
+            .border_b_1()
+            .border_color(rgb(FAINT))
+            .hover(|s| s.bg(rgb(CANVAS)))
+            .child(
+                row()
+                    .gap(px(4.))
+                    .w(relative(0.24))
+                    .child(
+                        text(r.field_name(index), 13., if changed { INK } else { MUTED })
+                            .truncate(),
+                    )
+                    .when(r.key_indices.contains(&index), |d| {
+                        d.child(icon(i::KEY_ROUND, 12.).text_color(rgb(MUTED)))
+                    }),
+            )
+            .children(values.into_iter().enumerate().map(|(side, value)| {
+                let label = match value {
+                    Some("") => "空值".into(),
+                    Some(v) => compact(v, 120),
+                    None => "—".into(),
+                };
+                let (fg, bg) = if side == 0 {
+                    (RED, ROSE)
+                } else {
+                    (GREEN, MINT)
+                };
+                let color = if changed {
+                    fg
+                } else if value.is_none() {
+                    MUTED
+                } else {
+                    TEXT
+                };
+                row()
+                    .flex_1()
+                    .when(changed, |cell| {
+                        cell.bg(rgb(bg)).rounded(px(5.)).px(px(7.)).py(px(4.))
+                    })
+                    .child(
+                        text(label, 14., color)
+                            .truncate()
+                            .when(changed, |t| t.font_weight(FontWeight::MEDIUM)),
+                    )
+            }))
+            .on_click(
+                cx.listener(move |view, _, w, cx| view.show_dialog(Dialog::Field(index), w, cx)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sample;
+    use reconcile::{Input, Options};
+    use std::sync::atomic::AtomicBool;
+
+    fn sample_review() -> Review {
+        let dir = sample::create().unwrap();
+        let options = Options::new(
+            Input::new(dir.path().join(sample::BEFORE)),
+            Input::new(dir.path().join(sample::AFTER)),
+            sample::KEYS.iter().map(|name| name.to_string()).collect(),
+        );
+        let comparison = reconcile::compare(&options, &AtomicBool::new(false), |_| {}).unwrap();
+        let page = comparison.page(None, 0, 3).unwrap();
+        Review::new(Arc::new(comparison), page, Duration::ZERO)
+    }
+
+    #[test]
+    fn returning_to_short_pages_uses_actual_previous_start() {
+        let mut review = sample_review();
+        assert_eq!(review.next_offset(), Some(3));
+        let second = review.comparison.page(None, 3, 2).unwrap();
+        review.set_page(second, None, 3);
+        assert_eq!(review.next_offset(), Some(5));
+        let third = review.comparison.page(None, 5, 4).unwrap();
+        review.set_page(third, None, 5);
+        assert_eq!(review.previous.last(), Some(&3));
+        let first_changed = review.comparison.page(Some(Kind::Changed), 0, 1).unwrap();
+        review.set_page(first_changed, Some(Kind::Changed), 0);
+        assert!(review.previous.is_empty());
+        assert_eq!(review.offset, 0);
+        assert_eq!(review.selected, 0);
+    }
+
+    #[test]
+    fn keeps_exact_keys_and_ordered_values_for_copying() {
+        let r = sample_review();
+        let d = r.current().unwrap();
+        assert_eq!(r.record_key(d, false), "SO-240108\t01");
+        let col = r
+            .comparison
+            .headers
+            .iter()
+            .position(|s| s == "数量")
+            .unwrap();
+        assert_eq!(r.field_values(col), [Some("2"), Some("3")]);
+        let extra = r.comparison.headers.len();
+        assert_eq!(r.field_values(extra), [None, None]);
+        assert_eq!(r.field_name(extra), "额外列 1");
+    }
+}
