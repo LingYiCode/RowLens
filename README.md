@@ -22,7 +22,7 @@
 Windows 版未做代码签名，macOS 版采用临时签名，未经 Apple 公证。系统可能提示安全警告或阻止打开。下载后请按 [构建与发布说明](docs/automation.md) 校验 SHA-256。Linux 版基于 Ubuntu 24.04 构建，桌面端需要图形会话、可用的图形驱动和中文字体。
 
 1. 点击 **载入示例**，或拖入两份带表头的 UTF-8 文件。确认 A 是原表，B 是新表。
-2. 勾选能唯一确定一行的一列或多列，点击 **开始对账**。
+2. 勾选能唯一确定一行的一列或多列。按 `Ctrl+F` 搜索列名，按 `F6` 切换到 **匹配顺序**，用 `Shift+↑/↓` 调整顺序。确认后点击 **开始对账**。
 3. 通过 **修改、新增、删除、待确认** 筛选记录。选中左侧条目，右侧显示来源记录号和字段差异。勾选 **只看变化** 可隐藏相同字段。
 4. 选择 **导出结果**。若已筛选分类，默认仅导出当前分类。要保留全部差异，请取消勾选 **仅导出当前分类** 并选择 CSV。HTML 适合离线检索和审阅。
 
@@ -72,7 +72,7 @@ cargo run --release --locked --no-default-features --bin rowlens -- demo --json
 cargo build --release --locked --bins
 ```
 
-桌面端使用 GPUI，命令行和桌面端共用 `crates/reconcile`。TypeScript 报告模板已随源码提交。修改 `web/` 时使用 Node.js 24，执行 `npm ci`、`npm run build` 并提交更新后的 `assets/report/index.html`。
+桌面端使用 GPUI，命令行和桌面端共用 `crates/reconcile`。TypeScript 报告模板已随源码提交。修改 `web/` 时使用 Node.js 24，执行 `npm ci`、`npm run build` 并提交更新后的 `assets/report/index.html`。修改 `assets/desktop/rowlens.svg` 后，在构建报告前先运行 `node web/icons.mjs`，用本机 Chrome 重新生成 Windows、macOS 和 Linux 图标。
 
 ## 测试与贡献
 
