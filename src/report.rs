@@ -103,6 +103,8 @@ fn check(cancel: &AtomicBool) -> Result<()> {
 
 /// Fix the selected scope in the report. The report cannot query the source
 /// files, and never contains either source's filesystem path.
+/// Progress counts encoded records. Its initial total is an upper bound. The
+/// final count is the number that fit before synchronization and publication.
 pub fn export_html(
     comparison: &Comparison,
     path: &Path,
@@ -122,14 +124,15 @@ pub fn export_html(
     let summary = comparison.summary;
     let total = summary.count(scope);
     let limit = total.min(MAX_REPORT_ROWS);
-    let notify = |done| Progress {
+    let notify = |done, total| Progress {
         phase: Phase::Export,
         left_rows: summary.left_rows,
         right_rows: summary.right_rows,
         done,
-        total: limit,
+        total,
     };
-    progress(notify(0));
+    progress(notify(0, limit));
+    check(cancel)?;
     {
         let mut out = BufWriter::new(temp.as_file_mut());
         out.write_all(before.as_bytes())?;
@@ -158,7 +161,14 @@ pub fn export_html(
                 out.write_all(&buf.data)?;
                 offset += 1;
             }
-            progress(notify(offset));
+            if offset < limit {
+                progress(notify(offset, limit));
+            }
+        }
+        if limit > 0 {
+            // A byte-limited preview can end partway through a page.
+            progress(notify(offset, offset));
+            check(cancel)?;
         }
         write!(out, r#"],"truncated":{}}}"#, offset < total)?;
         out.write_all(after.as_bytes())?;
@@ -170,6 +180,5 @@ pub fn export_html(
     temp.persist_noclobber(path)
         .map_err(|err| err.error)
         .context("无法保存报告，请检查写入权限或使用新文件名")?;
-    progress(notify(limit));
     Ok(())
 }

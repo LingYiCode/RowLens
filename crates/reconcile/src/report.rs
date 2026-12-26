@@ -552,10 +552,13 @@ pub(crate) fn export(
         out.write_record(None::<&[u8]>)?;
         status.next()?;
     }
+    // The counters measure encoded rows. Sync and publication can still fail.
+    status.finish()?;
     out.flush()?;
     drop(out);
+    check_cancel(cancel)?;
     temporary.as_file().sync_all()?;
-    status.finish()?;
+    check_cancel(cancel)?;
     temporary.persist_noclobber(path).map_err(|e| e.error)?;
     Ok(())
 }

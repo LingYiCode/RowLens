@@ -215,6 +215,10 @@ pub enum Phase {
     Export,
 }
 
+/// Per-phase counters, not a wall-clock estimate. Reads count original input
+/// bytes. Merge counts record visits, including intermediate passes. Export
+/// counts encoded records. Reaching the total can precede flush, verification
+/// and publication. Only a successful return confirms completion.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Progress {
     pub phase: Phase,
