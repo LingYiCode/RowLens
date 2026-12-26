@@ -8,6 +8,18 @@
 
 ![导入原表和新表](images/import.png)
 
+## 读取格式
+
+点击文件名下的编码和分隔符，分别调整 A 原表与 B 新表。也可以用 `Tab` 和回车操作，或按 `F7`、`F8` 分别打开两侧设置。macOS 可从「文件」菜单进入。弹窗内用 `← →` 切换编码和分隔符，`↑ ↓` 选择，`Ctrl+Enter` 重新预览。
+
+下图的 A 来自 GB18030 制表符文件，B 来自 Big5 竖线文件。两份文件最初都按 UTF-8 读取失败。修正 A 后会自动显示 B。橙色提示注明上一次失败时使用的编码。选择 Big5 后点击「重新预览」，检查繁体字、数字和列数。自动识别只用于分隔符，编码请按来源选择。
+
+![B 新表首次按 UTF-8 读取失败，切换到 Big5 后可以重新预览](images/read-format.png)
+
+UTF-16 文件须选择正确的字节序，若有 BOM 则须与选择一致。GBK / GB18030 和 Big5 遵循 [WHATWG 编码标准](https://encoding.spec.whatwg.org/#big5)，部分字符可能与旧版 GB18030 或 Windows CP950 有出入。
+
+前 8 条样本正常也可能在全量对账时遇到坏字符。此时行鉴会打开出错一侧的读取格式，显示记录号和原文件字节位置。表头为记录 #1，字节从 1 开始并包含 BOM。取消或试读失败时，保留上次成功的预览和设置。重试成功且表头一致时保留键序和配对。若已自定义对比范围，请按「复核范围」检查配对。表头改变或更换文件后需重新设置。
+
 ## 确认对比范围
 
 列名相同会自动配对，列顺序可以不同。遇到改名或多余的列，按 `Ctrl+Shift+M` 打开「对比范围」。先核对分隔符，再处理未配对列。每列只能配对一次，同名列也可以拆开重配。
@@ -20,7 +32,7 @@
 
 ![在两份合成订单中配对四对字段，保留组合键顺序](images/column-scope.png)
 
-`Ctrl+F` 搜索两侧列名，`F6` 切换输入框和列表。列表内按 `↑ ↓` 选列，回车执行配对、拆开或恢复，`Delete` 排除，`Ctrl+Z` 撤销。匹配键要先取消勾选才能排除。交换原表和新表会反转配对并保留键序。更换文件或分隔符后需重新确认范围。
+`Ctrl+F` 搜索两侧列名，`F6` 切换输入框和列表。列表内按 `↑ ↓` 选列，回车执行配对、拆开或恢复，`Delete` 排除，`Ctrl+Z` 撤销。匹配键要先取消勾选才能排除。交换原表和新表会反转配对并保留键序，编码和分隔符随文件一起交换。
 
 ## 确认匹配键
 
@@ -79,6 +91,8 @@
 报告右上角可单独切换外观。浏览器拒绝本地存储时，手动选择仅本次有效。中文、表情符号和数字字宽依赖设备字体。Linux 可安装 Noto Sans CJK 和 Noto Color Emoji。缺字时，可通过 `U+` 编码核对差异。
 
 ## 图标与界面取舍
+
+**读取格式。** [Rainbow CSV 用户](https://github.com/mechatroner/vscode_rainbow_csv/issues/127)反馈 GBK 文件被当成 UTF-8，[WinMerge 用户](https://github.com/WinMerge/winmerge/issues/3602)希望窗口能解释编码问题。参考 [LibreOffice 的文本导入](https://help.libreoffice.org/latest/en-US/text/shared/00/00000208.html)，行鉴把编码和分隔符放在一起，每份文件单独调整。文件卡片保留当前选择，重试先展示新样本。对账比较解码后的文本，仅编码变化不会计成字段修改。
 
 **列范围。** [WinMerge 的工单](https://github.com/WinMerge/winmerge/issues/2199)提到仅原表存在第 41 列，[csvdiff 用户](https://github.com/aswinkarthik/csvdiff/issues/23)希望在 50 列中只排除两列。行鉴把排除放在对账之前，审阅中的筛选只改变显示。组合键用编号保留选取顺序，参考 [Power Query 的多列合并](https://learn.microsoft.com/en-us/power-query/merge-queries-overview)。
 
