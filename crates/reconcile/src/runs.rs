@@ -11,6 +11,7 @@ use std::sync::atomic::AtomicBool;
 use tempfile::{NamedTempFile, TempPath};
 
 use crate::pack::{MAX_PACKED, Packet, TAG_SUFFIX, bad_index};
+use crate::transfer::Transfer;
 use crate::{Error, Result, check_cancel};
 
 const RUN_BUFFER: usize = 128 * 1024;
@@ -21,10 +22,10 @@ pub(crate) struct Run {
     rows: u64,
 }
 
-fn new_file(dir: &Path, rows: u64) -> Result<(BufWriter<File>, Run)> {
+fn new_file(dir: &Path, rows: u64) -> Result<(BufWriter<Transfer>, Run)> {
     let (file, path) = NamedTempFile::new_in(dir)?.into_parts();
     Ok((
-        BufWriter::with_capacity(512 * 1024, file),
+        BufWriter::with_capacity(512 * 1024, Transfer::new(file, "临时排序文件写入")),
         Run { path, rows },
     ))
 }
@@ -181,7 +182,7 @@ type Head = Reverse<(Vec<u8>, usize, usize)>;
 
 pub(crate) struct Stream {
     heap: BinaryHeap<Head>,
-    readers: Vec<BufReader<File>>,
+    readers: Vec<BufReader<Transfer>>,
     // Delete run files after the readers close, including on cancellation.
     _runs: Vec<Run>,
 }
@@ -196,7 +197,7 @@ impl Stream {
         for i in 0..s._runs.len() {
             s.readers.push(BufReader::with_capacity(
                 RUN_BUFFER,
-                File::open(&s._runs[i].path)?,
+                Transfer::new(File::open(&s._runs[i].path)?, "临时排序文件读取"),
             ));
             s.read_head(i, Vec::new())?;
         }

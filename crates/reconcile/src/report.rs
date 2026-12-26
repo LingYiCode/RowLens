@@ -13,6 +13,7 @@ use tempfile::NamedTempFile;
 use crate::input::PAGE_BUDGET;
 use crate::pack::{self, MAX_PACKED, Packet, bad_index, right};
 use crate::status::Status;
+use crate::transfer::Transfer;
 use crate::{Comparison, Difference, Error, Kind, Phase, Progress, Result, Summary, check_cancel};
 
 pub(crate) const DUPLICATE: u8 = 1;
@@ -30,7 +31,7 @@ fn index(kind: Option<Kind>) -> usize {
     }
 }
 
-fn private_file(path: std::path::PathBuf) -> std::io::Result<File> {
+fn private_file(path: std::path::PathBuf) -> std::io::Result<Transfer> {
     let mut opts = File::options();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -38,12 +39,12 @@ fn private_file(path: std::path::PathBuf) -> std::io::Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    opts.open(path)
+    Ok(Transfer::new(opts.open(path)?, "临时结果索引写入"))
 }
 
 pub(crate) struct Writer {
-    data: BufWriter<File>,
-    offsets: Vec<BufWriter<File>>,
+    data: BufWriter<Transfer>,
+    offsets: Vec<BufWriter<Transfer>>,
     position: u64,
     pub(crate) summary: Summary,
 }
@@ -134,8 +135,8 @@ impl Writer {
 }
 
 struct Reader {
-    data: BufReader<File>,
-    idx: BufReader<File>,
+    data: BufReader<Transfer>,
+    idx: BufReader<Transfer>,
     position: u64,
     scratch: Vec<u8>,
     columns: usize,
@@ -160,10 +161,16 @@ impl Reader {
     fn with_buffers(c: &Comparison, kind: Option<Kind>, data: usize, idx: usize) -> Result<Self> {
         let dir = c.storage.path();
         Ok(Self {
-            data: BufReader::with_capacity(data, File::open(dir.join("rows"))?),
+            data: BufReader::with_capacity(
+                data,
+                Transfer::new(File::open(dir.join("rows"))?, "临时结果读取"),
+            ),
             idx: BufReader::with_capacity(
                 idx,
-                File::open(dir.join(format!("{}.idx", index(kind))))?,
+                Transfer::new(
+                    File::open(dir.join(format!("{}.idx", index(kind))))?,
+                    "临时索引读取",
+                ),
             ),
             position: 0,
             scratch: Vec::new(),
@@ -424,12 +431,13 @@ pub(crate) fn export(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let mut temporary = NamedTempFile::new_in(parent)?;
-    temporary.write_all(b"\xef\xbb\xbf")?;
+    let mut file = Transfer::new(temporary.as_file_mut(), "导出文件写入");
+    file.write_all(b"\xef\xbb\xbf")?;
     let mut out = csv::WriterBuilder::new()
         .quote_style(csv::QuoteStyle::Always)
         .terminator(csv::Terminator::CRLF)
         .buffer_capacity(128 << 10)
-        .from_writer(&mut temporary);
+        .from_writer(file);
     for label in [
         "类型",
         "原因",

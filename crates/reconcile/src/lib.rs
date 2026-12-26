@@ -9,6 +9,7 @@ mod pack;
 mod report;
 mod runs;
 mod status;
+mod transfer;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

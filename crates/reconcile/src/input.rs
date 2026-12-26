@@ -9,6 +9,7 @@ use std::time::SystemTime;
 
 use memchr::{memchr, memchr_iter, memchr3};
 
+use crate::transfer::Transfer;
 use crate::{Error, Input, Preview, Result, Row};
 
 pub(crate) const MAX_BYTES: usize = 4 << 20;
@@ -17,7 +18,7 @@ pub(crate) const PAGE_BUDGET: usize = 16 << 20;
 const DELIMITERS: [u8; 4] = *b",\t;|";
 
 pub(crate) struct Table {
-    reader: BufReader<File>,
+    reader: BufReader<Transfer>,
     pub(crate) path: std::path::PathBuf,
     pub(crate) headers: Vec<String>,
     pub(crate) bytes: u64,
@@ -49,7 +50,7 @@ impl Table {
         if !meta.is_file() {
             return Err(Error::Invalid(format!("{} 不是普通文件", path.display())));
         }
-        let mut reader = BufReader::with_capacity(256 * 1024, file);
+        let mut reader = BufReader::with_capacity(256 * 1024, Transfer::new(file, "输入文件读取"));
         let mut offset = 0;
         if reader.fill_buf()?.starts_with(b"\xef\xbb\xbf") {
             reader.consume(3);
