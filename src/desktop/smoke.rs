@@ -64,10 +64,15 @@ impl Desk {
         }
         if current >= 28 {
             let complete = complete.clone();
-            if !self.smoke_scope(current, w, cx) {
-                eprintln!("桌面对比范围自检未通过，步骤 {current}");
+            let ok = if current > 32 {
+                self.smoke_reading(current, w, cx)
+            } else {
+                self.smoke_scope(current, w, cx)
+            };
+            if !ok {
+                eprintln!("桌面对比范围或读取格式自检未通过，步骤 {current}");
                 cx.quit();
-            } else if current == 32 {
+            } else if current == 38 {
                 complete.set(true);
                 cx.quit();
             }
@@ -368,6 +373,68 @@ impl Desk {
                     .is_some_and(|e| !e.draft.can_undo());
                 self.close_scope(w, cx);
                 readonly && self.field_query.focus.is_focused(w) && self.field_query.value == "城市"
+            }
+            _ => false,
+        }
+    }
+
+    // Exercise the same actions as the macOS menu on each native runner.
+    // Explicit comma keeps the sample schema. TAB changes it to one column.
+    fn smoke_reading(&mut self, step: u8, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let intact = self.projection.is_some() && self.order.indices() == [0, 1];
+        let reading = matches!(self.dialog, Some(Dialog::Reading(_)));
+        match step {
+            33 if intact => {
+                self.edit(w, cx);
+                w.dispatch_action(Box::new(super::menu::ReadRight), cx);
+                true
+            }
+            34 if reading => {
+                for key in ["right", "down", "enter"] {
+                    self.read_key(key, false, w, cx);
+                }
+                self.job.is_some()
+            }
+            35 if intact
+                && self.sources[1]
+                    .as_ref()
+                    .is_some_and(|s| s.input.delimiter == Some(b',')) =>
+            {
+                w.dispatch_action(Box::new(super::menu::ReadLeft), cx);
+                true
+            }
+            36 if reading => {
+                // The demo's UTF-8 header contains an invalid GB18030 sequence.
+                self.read_key("down", false, w, cx);
+                self.read_key("enter", true, w, cx);
+                self.job.is_some()
+            }
+            37 if reading
+                && intact
+                && self.sources[0].as_ref().is_some_and(|s| {
+                    s.input.encoding == reconcile::Encoding::Utf8 && s.preview.is_ok()
+                }) =>
+            {
+                self.read_key("escape", false, w, cx);
+                self.setup_key("f7", false, false, w, cx);
+                self.read_key("enter", false, w, cx);
+                if self.job.is_some() || self.dialog.is_some() || self.order.indices() != [0, 1] {
+                    return false;
+                }
+                self.setup_key("f8", false, false, w, cx);
+                for key in ["right", "down", "enter"] {
+                    self.read_key(key, false, w, cx);
+                }
+                self.job.is_some()
+            }
+            38 => {
+                self.dialog.is_none()
+                    && self.projection.is_none()
+                    && self.order.indices().is_empty()
+                    && self.header_error.is_some()
+                    && self.sources[1]
+                        .as_ref()
+                        .is_some_and(|s| s.input.delimiter == Some(b'\t'))
             }
             _ => false,
         }
