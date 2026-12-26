@@ -2,6 +2,7 @@
 //! navigation, IME composition and superseded searches on each native OS.
 use super::{
     Desk,
+    column_model::Category,
     dialogs::Dialog,
     lookup::Mode,
     theme::{Appearance, Theme},
@@ -59,6 +60,17 @@ impl Desk {
         if let Some(Dialog::Error(message)) = &self.dialog {
             eprintln!("{message}");
             cx.quit();
+            return;
+        }
+        if current >= 28 {
+            let complete = complete.clone();
+            if !self.smoke_scope(current, w, cx) {
+                eprintln!("桌面对比范围自检未通过，步骤 {current}");
+                cx.quit();
+            } else if current == 32 {
+                complete.set(true);
+                cx.quit();
+            }
             return;
         }
         if current < 2 {
@@ -237,8 +249,8 @@ impl Desk {
                 && r.hits.is_none()
                 && self.search.is_none() =>
             {
-                complete.set(true);
-                cx.quit();
+                self.edit(w, cx);
+                self.open_scope(w, cx);
             }
             _ => {
                 eprintln!(
@@ -247,6 +259,117 @@ impl Desk {
                 );
                 cx.quit();
             }
+        }
+    }
+
+    // The embedded demo has no special mapping fixture. Intentionally cross
+    // two same-name pairs to verify the resulting projection and key order.
+    fn smoke_scope(&mut self, step: u8, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        match step {
+            28 => {
+                if !self
+                    .scope_editor
+                    .as_ref()
+                    .is_some_and(|e| e.draft.pairs == 7)
+                {
+                    return false;
+                }
+                self.scope_action(2, false, w, cx);
+                self.scope_tab(Category::Pairs, w, cx);
+                self.scope_action(2, false, w, cx);
+                self.scope_action(0, false, w, cx);
+                self.replace_and_mark_text_in_range(None, "城", None, w, cx);
+                self.scope_key("enter", false, false, w, cx);
+                if self.column_query.marked.is_none()
+                    || self
+                        .scope_editor
+                        .as_ref()
+                        .and_then(|e| e.origin())
+                        .is_none()
+                {
+                    return false;
+                }
+                self.replace_text_in_range(None, "城市", w, cx);
+                self.column_query.focus.is_focused(w)
+                    && self
+                        .scope_editor
+                        .as_ref()
+                        .is_some_and(|e| e.rows.len() == 1)
+            }
+            29 => {
+                for _ in 0..3 {
+                    self.scope_key("enter", false, false, w, cx);
+                }
+                if !self
+                    .scope_editor
+                    .as_ref()
+                    .is_some_and(|e| e.draft.valid() && e.cursor == 3)
+                {
+                    return false;
+                }
+                self.scope_key("down", false, false, w, cx);
+                self.scope_key("delete", false, false, w, cx);
+                self.scope_key("z", true, false, w, cx);
+                if !self
+                    .scope_editor
+                    .as_ref()
+                    .is_some_and(|e| e.draft.pairs == 7 && e.cursor == 4)
+                {
+                    return false;
+                }
+                self.scope_key("delete", false, false, w, cx);
+                self.apply_scope(w, cx);
+                self.scope_editor.is_none()
+                    && self.projection.is_some()
+                    && self.headers().len() == 6
+                    && self.source_name(1, 2) == "城市"
+                    && self.source_name(1, 3) == "商品名称"
+            }
+            30 => {
+                self.open_scope(w, cx);
+                self.scope_action(3, false, w, cx);
+                self.scope_key("escape", false, false, w, cx);
+                if self.scope_editor.is_some()
+                    || self.order.indices() != [0, 1]
+                    || self.source_name(1, 2) != "城市"
+                {
+                    return false;
+                }
+                self.compare(cx);
+                self.job.is_some()
+            }
+            31 => {
+                let Some(scope) = self
+                    .review
+                    .as_ref()
+                    .and_then(|r| r.comparison.column_scope.as_ref())
+                else {
+                    return false;
+                };
+                if scope.pairs.len() != 6
+                    || scope.keys != ["订单号", "明细编号"]
+                    || scope.ignored_right != ["数量"]
+                {
+                    return false;
+                }
+                self.open_fields(w, cx);
+                self.replace_text_in_range(None, "城市", w, cx);
+                self.open_scope(w, cx);
+                self.scope_tab(Category::Excluded, w, cx);
+                self.scope_editor
+                    .as_ref()
+                    .is_some_and(|e| e.rows.len() == 2)
+            }
+            32 => {
+                self.scope_action(0, false, w, cx);
+                let readonly = self
+                    .scope_editor
+                    .as_ref()
+                    .is_some_and(|e| !e.draft.can_undo());
+                self.close_scope(w, cx);
+                readonly && self.field_query.focus.is_focused(w) && self.field_query.value == "城市"
+            }
+            _ => false,
         }
     }
 

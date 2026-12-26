@@ -188,7 +188,7 @@ impl Desk {
                         }))
                 }),
             )
-            .tooltip(ui.tip(format!("第 {} 列  ·  {}", index + 1, compact(name, 200))))
+            .tooltip(ui.tip(self.header_tip(index)))
     }
 
     fn show_issue(&mut self, side: usize, sample: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -198,7 +198,7 @@ impl Desk {
         let blank = keys.iter().copied().find(|&i| {
             self.sources[side]
                 .as_ref()
-                .is_some_and(|src| src.blank(&self.headers()[i], sample))
+                .is_some_and(|src| src.blank(self.source_name(side, i), sample))
         });
         let visible = self
             .columns
@@ -221,6 +221,8 @@ impl Desk {
             "正在读取文件…"
         } else if self.sources.iter().any(Option::is_none) {
             "还需选择另一份文件"
+        } else if self.header_error.is_some() {
+            "打开对比范围，配对或排除未匹配列"
         } else if self.has_input_error() {
             "请检查文件与分隔符"
         } else if self.order.indices().is_empty() {

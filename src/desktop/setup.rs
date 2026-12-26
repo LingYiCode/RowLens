@@ -46,7 +46,7 @@ pub(super) fn header_label(ui: Theme, name: &str, color: Tone) -> Div {
 
 pub(super) struct Source {
     pub(super) input: Input,
-    preview: Result<Preview, String>,
+    pub(super) preview: Result<Preview, String>,
     samples: SampleKeys,
     // Resolve matching column names once, even when the two input orders differ.
     positions: HashMap<String, usize>,
@@ -104,7 +104,7 @@ impl Source {
             .is_some_and(|&col| self.samples.blank(col, index))
     }
 
-    fn sample_value(&self, name: &str, index: usize) -> Option<&str> {
+    pub(super) fn sample_value(&self, name: &str, index: usize) -> Option<&str> {
         let col = *self.positions.get(name)?;
         self.preview
             .as_ref()
@@ -153,7 +153,7 @@ fn mismatch(left: &Source, right: &Source) -> Option<String> {
         issues.push(format!("原表缺少「{b}」"));
     }
     Some(format!(
-        "{}。请检查表头与分隔符，两表列名应一致。",
+        "{}。请检查分隔符，或在「对比范围」中配对、排除列。",
         issues.join("，")
     ))
 }
@@ -279,6 +279,7 @@ impl Desk {
         for (side, source) in sources {
             self.sources[side] = Some(source)
         }
+        let changed_scope = self.projection.is_some();
         self.reset_preview();
         if let Some(dir) = self.sample.as_ref() {
             let original = self
@@ -299,6 +300,13 @@ impl Desk {
             self.error(problem, cx);
         } else if auto {
             self.compare(cx);
+        } else if changed_scope {
+            self.notice(
+                i::CIRCLE_ALERT,
+                "来源已改变，已清除自定义对比范围",
+                None,
+                cx,
+            );
         }
     }
 
@@ -307,6 +315,9 @@ impl Desk {
     }
 
     pub(super) fn headers(&self) -> &[String] {
+        if let Some(scope) = &self.projection {
+            return &scope.names;
+        }
         self.sources
             .iter()
             .flatten()
@@ -315,6 +326,11 @@ impl Desk {
     }
 
     pub(super) fn reset_preview(&mut self) {
+        self.set_projection(None);
+    }
+
+    pub(super) fn set_projection(&mut self, plan: Option<super::column_model::Projection>) {
+        self.projection = plan;
         self.preview_index = 0;
         let width = self.headers().len();
         self.order.reset(width);
@@ -324,7 +340,7 @@ impl Desk {
         self.column_query = Query::new(self.column_query.focus.clone());
         self.preview_scroll = UniformListScrollHandle::default();
         self.header_error = match &self.sources {
-            [Some(a), Some(b)] => mismatch(a, b),
+            [Some(a), Some(b)] if self.projection.is_none() => mismatch(a, b),
             _ => None,
         };
     }
@@ -337,6 +353,20 @@ impl Desk {
             .filter_map(|&i| headers.get(i))
             .cloned()
             .collect()
+    }
+
+    pub(super) fn header_tip(&self, index: usize) -> String {
+        let name = &self.headers()[index];
+        let Some(plan) = &self.projection else {
+            return format!("第 {} 列  ·  {}", index + 1, compact(name, 200));
+        };
+        format!(
+            "原表 #{}   {}\n新表 #{}   {}",
+            plan.columns.left[index] + 1,
+            compact(name, 140),
+            plan.columns.right[index] + 1,
+            compact(self.source_name(1, index), 140)
+        )
     }
 
     pub(super) fn key_description(&self) -> String {
@@ -367,15 +397,32 @@ impl Desk {
         if self.job.is_some() {
             return;
         }
-        let names = self.key_names();
+        let names: Vec<_> = self
+            .order
+            .indices()
+            .iter()
+            .map(|&i| self.source_name(1, i).to_owned())
+            .collect();
+        let plan = if let (Some(scope), Some([a, b])) = (&self.projection, self.tables()) {
+            match super::column_model::Projection::resolve([b, a], &names, scope.reverse_rules()) {
+                Ok(plan) => plan,
+                Err(error) => return self.error(error, cx),
+            }
+        } else {
+            None
+        };
         self.sources.swap(0, 1);
-        self.reset_preview();
+        self.set_projection(plan);
         self.restore_keys(&names);
         cx.notify();
     }
 
-    fn restore_keys(&mut self, names: &[String]) {
-        if let Some(src) = self.sources.iter().flatten().find(|s| s.preview.is_ok()) {
+    pub(super) fn restore_keys(&mut self, names: &[String]) {
+        if let Some(plan) = &self.projection {
+            for &index in &plan.columns.keys {
+                self.order.toggle(index);
+            }
+        } else if let Some(src) = self.sources.iter().flatten().find(|s| s.preview.is_ok()) {
             for &index in names.iter().filter_map(|name| src.positions.get(name)) {
                 self.order.toggle(index);
             }
@@ -390,19 +437,43 @@ impl Desk {
                 .as_ref()
                 .filter(|_| self.header_error.is_none())
                 .map_or_else(SampleCheck::default, |src| {
-                    src.check(headers, self.order.indices())
+                    if let Some(plan) = &self.projection {
+                        let indices = if side == 0 {
+                            &plan.columns.left
+                        } else {
+                            &plan.columns.right
+                        };
+                        src.samples
+                            .check(self.order.indices().iter().map(|&i| indices[i]))
+                    } else {
+                        src.check(headers, self.order.indices())
+                    }
                 })
         });
     }
 
     pub(super) fn sync_columns(&mut self) {
-        let headers = self
-            .sources
-            .iter()
-            .flatten()
-            .find_map(|s| s.preview.as_ref().ok())
-            .map_or(&[][..], |p| p.headers.as_slice());
-        if self.columns.update(headers, &self.column_query.value) {
+        if self.scope_editor.is_some() {
+            self.sync_scope();
+            return;
+        }
+        let value = &self.column_query.value;
+        let updated = if let Some(plan) = &self.projection {
+            self.columns.update_names(&plan.names, value, |i, query| {
+                plan.aliases
+                    .get(&i)
+                    .is_some_and(|alias| alias.to_lowercase().contains(query))
+            })
+        } else {
+            let headers = self
+                .sources
+                .iter()
+                .flatten()
+                .find_map(|s| s.preview.as_ref().ok())
+                .map_or(&[][..], |p| p.headers.as_slice());
+            self.columns.update(headers, value)
+        };
+        if updated {
             self.preview_scroll = UniformListScrollHandle::default();
             self.scroll_preview();
         }
@@ -860,6 +931,14 @@ impl Desk {
                                 cx.stop_propagation();
                                 if view.job.is_none() {
                                     view.sources[side] = None;
+                                    if view.projection.is_some() {
+                                        view.notice(
+                                            i::CIRCLE_ALERT,
+                                            "来源已移除，已清除自定义对比范围",
+                                            None,
+                                            cx,
+                                        );
+                                    }
                                     view.reset_preview();
                                     cx.notify();
                                 }
@@ -903,6 +982,7 @@ impl Desk {
                         )
                     })
                     .child(div().flex_1())
+                    .when(self.tables().is_some(), |r| r.child(self.scope_button(cx)))
                     .when(samples > 0, |r| {
                         r.child(
                             ui.symbol("sample-prev", i::CHEVRON_LEFT, "上一条样本")
@@ -936,6 +1016,8 @@ impl Desk {
                         .text_color(ui.paint(AMBER))
                         .child(ui.icon(i::CIRCLE_ALERT, 15.).text_color(ui.paint(AMBER)))
                         .child(ui.text(e.clone(), 13., AMBER).truncate())
+                        .cursor_pointer()
+                        .on_click(cx.listener(|view, _, w, cx| view.open_scope(w, cx)))
                         .tooltip(ui.tip(e.clone())),
                 )
             })
@@ -1041,15 +1123,16 @@ impl Desk {
                             .flex_1()
                             .gap(px(12.))
                             .child(ui.check(selected))
-                            .child(header_label(ui, h, if selected { GREEN } else { INK })),
+                            .child(self.scope_label(ix, h, if selected { GREEN } else { INK })),
                     )
                     .children(self.sources.iter().enumerate().map(|(side, slot)| {
+                        let source_name = self.source_name(side, ix);
                         let cell = slot
                             .as_ref()
-                            .and_then(|src| src.sample_value(h, self.preview_index));
+                            .and_then(|src| src.sample_value(source_name, self.preview_index));
                         let blank = slot
                             .as_ref()
-                            .is_some_and(|s| s.blank(h, self.preview_index));
+                            .is_some_and(|s| s.blank(source_name, self.preview_index));
                         let repeated = self.checks[side].repeated & (1 << self.preview_index) != 0;
                         let affected = selected && (blank || repeated);
                         let label = if blank {
@@ -1079,7 +1162,7 @@ impl Desk {
                             )
                     })),
             )
-            .tooltip(ui.tip(format!("第 {} 列  ·  {}", ix + 1, compact(h, 200))))
+            .tooltip(ui.tip(self.header_tip(ix)))
     }
 }
 

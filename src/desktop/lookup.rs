@@ -261,7 +261,7 @@ impl Desk {
         }
     }
     fn active_editor(&self, w: &Window) -> Editor {
-        if self.review.is_none() {
+        if self.review.is_none() || self.scope_editor.is_some() {
             Editor::Columns
         } else if self.field_query.focus.is_focused(w) {
             Editor::Fields

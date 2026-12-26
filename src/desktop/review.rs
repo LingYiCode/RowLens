@@ -183,7 +183,18 @@ impl Review {
         key
     }
 
+    pub(super) fn renamed(&self, index: usize) -> Option<&reconcile::ColumnPair> {
+        self.comparison
+            .column_scope
+            .as_ref()
+            .and_then(|s| s.pairs.get(index))
+            .filter(|pair| pair.left != pair.right)
+    }
+
     pub(super) fn field_name(&self, index: usize) -> String {
+        if let Some(pair) = self.renamed(index) {
+            return format!("{} → {}", compact(&pair.left, 64), compact(&pair.right, 64));
+        }
         self.comparison.headers.get(index).map_or_else(
             || format!("额外列 {}", index + 1 - self.comparison.headers.len()),
             |s| compact(s, 128),
@@ -303,6 +314,22 @@ impl Review {
     }
 }
 
+fn verified_scope(scope: &reconcile::ColumnScope) -> String {
+    let mut parts = vec![format!(
+        "已核对 {} 对字段",
+        number(scope.pairs.len() as u64)
+    )];
+    for (side, columns) in [
+        ("原表", &scope.ignored_left),
+        ("新表", &scope.ignored_right),
+    ] {
+        if !columns.is_empty() {
+            parts.push(format!("{side}排除 {} 列", number(columns.len() as u64)));
+        }
+    }
+    parts.join("，") + "。"
+}
+
 impl Desk {
     pub(super) fn edit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.job.is_some() || self.native_dialog {
@@ -417,6 +444,9 @@ impl Desk {
                 )
             }))
             .child(div().flex_1())
+            .when(r.comparison.column_scope.is_some(), |d| {
+                d.child(self.scope_button(cx))
+            })
             .child(
                 row()
                     .flex_none()
@@ -444,9 +474,19 @@ impl Desk {
                     .justify_center()
                     .gap(px(13.))
                     .child(ui.icon(i::FILE_CHECK2, 48.).text_color(ui.paint(GREEN)))
-                    .child(ui.title("两份表格完全一致", 22.))
+                    .child(ui.title(
+                        if r.comparison.column_scope.is_some() {
+                            "所选范围内无差异"
+                        } else {
+                            "两份表格完全一致"
+                        },
+                        22.,
+                    ))
                     .child(ui.text(
-                        "按所选匹配列核对后，没有发现差异或需确认的记录。",
+                        r.comparison.column_scope.as_ref().map_or_else(
+                            || "按所选匹配列核对后，没有发现差异或需确认的记录。".to_owned(),
+                            verified_scope,
+                        ),
                         14.,
                         MUTED,
                     ))
@@ -882,6 +922,30 @@ impl Desk {
     ) -> gpui::Stateful<Div> {
         let ui = self.theme;
         let values = r.field_values(index);
+        let tone = if changed { INK } else { MUTED };
+        let is_key = r.is_key.get(index).copied().unwrap_or(false);
+        let name = |label: String| {
+            row()
+                .gap(px(4.))
+                .child(ui.text(label, 13., tone).line_height(px(17.)).truncate())
+                .when(is_key, |d| {
+                    d.child(ui.icon(i::KEY_ROUND, 12.).text_color(ui.paint(MUTED)))
+                })
+        };
+        let heading = if let Some(pair) = r.renamed(index) {
+            col().child(name(compact(&pair.left, 80))).child(
+                row()
+                    .gap(px(3.))
+                    .child(ui.icon(i::ARROW_RIGHT, 12.).text_color(ui.paint(GREEN)))
+                    .child(
+                        ui.text(compact(&pair.right, 80), 12., GREEN)
+                            .line_height(px(16.))
+                            .truncate(),
+                    ),
+            )
+        } else {
+            name(r.field_name(index))
+        };
         ui.clickable(("field", index))
             .w_full()
             .gap(px(6.))
@@ -890,17 +954,17 @@ impl Desk {
             .border_b_1()
             .border_color(ui.paint(FAINT))
             .hover(|s| s.bg(ui.paint(CANVAS)))
-            .child(
-                row()
-                    .gap(px(4.))
-                    .w(relative(0.24))
-                    .child(
-                        ui.text(r.field_name(index), 13., if changed { INK } else { MUTED })
-                            .truncate(),
-                    )
-                    .when(r.is_key.get(index).copied().unwrap_or(false), |d| {
-                        d.child(ui.icon(i::KEY_ROUND, 12.).text_color(ui.paint(MUTED)))
-                    }),
+            .child(heading.w(relative(0.24)))
+            .when_some(
+                r.renamed(index).filter(|_| self.dialog.is_none()),
+                |d, pair| {
+                    d.tooltip(ui.tip(format!(
+                        "原表   {}\n新表   {}",
+                        compact(&pair.left, 140),
+                        compact(&pair.right, 140)
+                    )))
+                    .tooltip_show_delay(Duration::from_millis(500))
+                },
             )
             .children(values.into_iter().enumerate().map(|(side, value)| {
                 let label = match value {
@@ -939,6 +1003,25 @@ impl Desk {
 mod tests {
     use super::*;
     use crate::sample;
+
+    #[test]
+    fn a_perfect_match_names_only_the_columns_actually_compared_or_excluded() {
+        let mut scope = reconcile::ColumnScope {
+            pairs: vec![reconcile::ColumnPair {
+                left: "原单号".into(),
+                right: "订单号".into(),
+            }],
+            ignored_left: vec!["时间".into()],
+            ignored_right: vec![],
+            keys: vec!["原单号".into()],
+        };
+        assert_eq!(verified_scope(&scope), "已核对 1 对字段，原表排除 1 列。");
+        scope.ignored_left.clear();
+        scope.ignored_right.push("状态".into());
+        assert_eq!(verified_scope(&scope), "已核对 1 对字段，新表排除 1 列。");
+        scope.ignored_right.clear();
+        assert_eq!(verified_scope(&scope), "已核对 1 对字段。");
+    }
     use reconcile::{Input, Options};
     use std::sync::atomic::AtomicBool;
 

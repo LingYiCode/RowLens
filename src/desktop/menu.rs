@@ -62,6 +62,8 @@ pub(super) fn listen(root: Stateful<Div>, cx: &mut Context<Desk>) -> Stateful<Di
     root.on_action(cx.listener(|this, _: &Close, window, cx| {
         if this.dialog.is_some() {
             this.dismiss(window, cx);
+        } else if this.scope_editor.is_some() {
+            this.scope_back(window, cx);
         } else if this.fields_open() && !this.query.focus.is_focused(window) && !this.native_dialog
         {
             this.close_fields(window, cx);

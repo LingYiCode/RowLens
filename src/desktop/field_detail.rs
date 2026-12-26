@@ -7,6 +7,7 @@ use gpui::{
 
 pub(super) struct FieldDetail {
     pub previous: FocusHandle,
+    pub scroll: gpui::ScrollHandle,
     index: usize,
     preview: [Preview; 2],
     different: Option<FirstDifference>,
@@ -210,6 +211,7 @@ impl Desk {
         let fields = r.field_values(index);
         let detail = FieldDetail {
             index,
+            scroll: gpui::ScrollHandle::new(),
             previous: w.focused(cx).unwrap_or_else(|| self.focus.clone()),
             different: first_difference(fields),
             preview: [
@@ -225,8 +227,48 @@ impl Desk {
         let ui = self.theme;
         let index = detail.index;
         col()
+            .flex_none()
             .gap(px(11.))
-            .child(ui.title(r.field_name(index), 15.).truncate())
+            .when(r.renamed(index).is_none(), |d| {
+                d.child(ui.title(r.field_name(index), 15.).truncate())
+            })
+            .when_some(r.renamed(index), |d, pair| {
+                d.children(
+                    [&pair.left, &pair.right]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(side, name)| {
+                            row()
+                                .gap(px(8.))
+                                .flex_none()
+                                .child(ui.tag(if side == 0 { "A 原表" } else { "B 新表" }, side))
+                                .child(ui.text(compact(name, 360), 14., INK).flex_1())
+                                .child(
+                                    ui.symbol(("copy-column-name", side), i::COPY, "复制完整列名")
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            if let Some(pair) =
+                                                app.review.as_ref().and_then(|r| r.renamed(index))
+                                            {
+                                                let name = if side == 0 {
+                                                    &pair.left
+                                                } else {
+                                                    &pair.right
+                                                };
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    name.clone(),
+                                                ));
+                                                app.notice(
+                                                    i::CIRCLE_CHECK,
+                                                    "已复制完整列名",
+                                                    None,
+                                                    cx,
+                                                );
+                                            }
+                                        })),
+                                )
+                        }),
+                )
+            })
             .when_some(detail.different.as_ref(), |panel, change| {
                 panel.child(change.render(ui))
             })

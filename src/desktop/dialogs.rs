@@ -76,6 +76,26 @@ impl Desk {
     ) {
         match key {
             "escape" => self.dismiss(w, cx),
+            "pageup" | "pagedown" | "home" | "end"
+                if matches!(self.dialog, Some(Dialog::Field(_))) =>
+            {
+                let Some(Dialog::Field(detail)) = &self.dialog else {
+                    return;
+                };
+                let handle = &detail.scroll;
+                let step = (handle.bounds().size.height - px(32.)).max(px(1.));
+                let mut offset = handle.offset();
+                offset.y = match key {
+                    "home" => px(0.),
+                    "end" => -handle.max_offset().y,
+                    "pageup" => offset.y + step,
+                    _ => offset.y - step,
+                }
+                .clamp(-handle.max_offset().y, px(0.));
+                handle.set_offset(offset);
+                w.prevent_default();
+                cx.notify();
+            }
             "enter" if cmd && matches!(self.dialog, Some(Dialog::Export { .. })) => {
                 self.save(w, cx)
             }
@@ -91,10 +111,17 @@ impl Desk {
 
     pub(super) fn open_export(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(r) = &self.review
-            && r.comparison.summary.total_differences() > 0
+            && (r.comparison.summary.total_differences() > 0 || r.comparison.column_scope.is_some())
         {
             let all = r.kind.is_none() || r.rows.is_empty();
-            self.show_dialog(Dialog::Export { html: false, all }, w, cx);
+            self.show_dialog(
+                Dialog::Export {
+                    html: r.comparison.summary.total_differences() == 0,
+                    all,
+                },
+                w,
+                cx,
+            );
         }
     }
 
@@ -200,6 +227,10 @@ impl Desk {
                     .px(px(21.))
                     .justify_between()
                     .child(ui.title(heading, 19.))
+                    .when(
+                        matches!(dialog,Dialog::Field(d) if d.scroll.max_offset().y>px(0.)),
+                        |r| r.child(ui.text("上下滚动查看  ·  Page Up / Down", 12., MUTED)),
+                    )
                     .child(
                         ui.symbol("close-modal", i::X, "关闭   Esc")
                             .on_click(cx.listener(|view, _, w, cx| view.dismiss(w, cx))),
@@ -208,6 +239,13 @@ impl Desk {
             .child(
                 col()
                     .id("modal-inner")
+                    .map(|body| {
+                        if let Dialog::Field(detail) = dialog {
+                            body.track_scroll(&detail.scroll)
+                        } else {
+                            body
+                        }
+                    })
                     .overflow_y_scroll()
                     .px(px(23.))
                     .py(px(18.))
@@ -252,6 +290,7 @@ impl Desk {
             ("分别选择原表、新表", format!("{cmd} + 1 / 2")),
             ("粘贴文件或路径", format!("{cmd} + V")),
             ("打开订单示例", format!("{cmd} + Shift + O")),
+            ("打开或关闭对比范围", format!("{cmd} + Shift + M")),
             ("上下移动或勾选匹配列", "↑  ↓     Space".to_owned()),
             ("搜索列名，回车勾选", format!("{cmd} + F")),
             ("切换匹配顺序面板", "F6".to_owned()),
@@ -270,15 +309,42 @@ impl Desk {
             ("外观与偏好设置", format!("{cmd} + ,")),
             ("关闭查找或弹窗、取消处理、调整对账", "Esc".to_owned()),
         ];
+        let scope_shortcuts = [
+            ("切换列表与列名搜索", "F6".to_owned()),
+            ("搜索两侧列名", format!("{cmd} + F")),
+            ("移动或翻页", "↑  ↓   Page Up / Down".to_owned()),
+            ("跳到首列或末列", "Home / End".to_owned()),
+            ("切换待处理、已配对、已排除", format!("{cmd} + 1 / 2 / 3")),
+            ("选对应列、配对、拆开或恢复", "Enter".to_owned()),
+            ("排除当前列或两侧配对列", "Del".to_owned()),
+            ("撤销操作", format!("{cmd} + Z")),
+            ("应用范围或返回审阅", format!("{cmd} + Enter")),
+            ("清空搜索、返回或取消", "Esc".to_owned()),
+        ];
+        let read_only = [
+            ("切换列表与列名搜索", "F6".to_owned()),
+            ("搜索两侧列名", format!("{cmd} + F")),
+            ("切换已配对和已排除", format!("{cmd} + 2 / 3")),
+            ("移动或翻页", "↑  ↓   Page Up / Down".to_owned()),
+            ("跳到首列或末列", "Home / End".to_owned()),
+            ("清空搜索或返回审阅", "Esc".to_owned()),
+        ];
+        let entries = if self.scope_editor.is_some() && self.review.is_some() {
+            read_only.as_slice()
+        } else if self.scope_editor.is_some() {
+            scope_shortcuts.as_slice()
+        } else {
+            entries.as_slice()
+        };
         col()
             .gap(px(if self.compact { 1. } else { 3. }))
-            .children(entries.into_iter().map(|(name, key)| {
+            .children(entries.iter().map(|(name, key)| {
                 row()
                     .h(px(if self.compact { 22. } else { 25. }))
                     .flex_none()
                     .justify_between()
-                    .child(ui.text(name, 14., TEXT))
-                    .child(ui.keycap(key))
+                    .child(ui.text(*name, 14., TEXT))
+                    .child(ui.keycap(key.clone()))
             }))
     }
 
@@ -484,6 +550,7 @@ impl Desk {
                     ),
                 ]
                 .into_iter()
+                .filter(|(html, _, _, _)| *html || r.comparison.summary.total_differences() > 0)
                 .map(|(as_html, label, help, glyph)| {
                     let selected = as_html == html;
                     ui.clickable(("format", usize::from(as_html)))
@@ -532,10 +599,18 @@ impl Desk {
                     .pt(px(15.))
                     .gap(px(8.))
                     .child(
-                        ui.text(format!("选中 {} 条", number(count)), 13., TEXT)
-                            .truncate()
-                            .flex_1()
-                            .font_weight(FontWeight::MEDIUM),
+                        ui.text(
+                            if r.comparison.summary.total_differences() == 0 {
+                                "无差异，报告含对比范围".into()
+                            } else {
+                                format!("选中 {} 条", number(count))
+                            },
+                            13.,
+                            TEXT,
+                        )
+                        .truncate()
+                        .flex_1()
+                        .font_weight(FontWeight::MEDIUM),
                     )
                     .child(
                         ui.button("export-cancel")
