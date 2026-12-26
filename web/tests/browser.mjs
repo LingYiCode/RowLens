@@ -40,6 +40,19 @@ try {
   const press = key => page.keyboard.press(key);
   const focused = selector => page.evaluate(s => document.activeElement.matches(s), selector);
   const query = locate("#query");
+  async function closeAndFocus(selector) {
+    // Dialog close events run in a later task. Move focus before that event
+    // to reproduce a quick tap on the next control without a timing gamble.
+    await page.evaluate(async target => {
+      const sheet = document.querySelector("#sheet");
+      const closed = new Promise(resolve => sheet.addEventListener("close", resolve, { once: true }));
+      document.querySelector("#back").click();
+      const next = document.querySelector(target);
+      next.focus();
+      next.click();
+      await closed;
+    }, selector);
+  }
 
   await open(sample(173), "demo");
   for (const width of [1440, 1024, 825, 390, 320]) {
@@ -173,6 +186,15 @@ try {
   await snapshot("find-320");
   await click(".data-row[aria-pressed=true]");
   assert.ok((await locate(".inspector-title h2").boundingBox()).height < 30);
+  await closeAndFocus("#query");
+  assert.ok(await focused("#query"), "closing details must not steal the next search focus");
+  await click(".data-row[aria-pressed=true]");
+  await closeAndFocus("#help");
+  assert.ok(await focused("#guide button"));
+  await press("Escape");
+  await locate("#guide").waitFor({ state: "hidden" });
+  assert.ok(await focused("#help"));
+  await click(".data-row[aria-pressed=true]");
   await press("Escape");
   await locate("#sheet").waitFor({ state: "hidden" });
   await query.focus();
@@ -186,7 +208,12 @@ try {
   await locate("#sheet").waitFor({ state: "hidden" });
   await page.waitForSelector(".data-row[aria-pressed=true]:focus");
   assert.equal(await locate("#hit").textContent(), "2 / 5,000");
+  await click(".data-row[aria-pressed=true]");
   await page.setViewportSize({ width: 1240, height: 700 });
+  await page.waitForSelector("main > #inspector");
+  assert.ok(await focused(".data-row[aria-pressed=true]"));
+  await press("Control+f");
+  assert.ok(await focused("#query"));
 
   const unsafe = '</script><img src="https://example.invalid/">\u0000\n$&\n<script>window.X = true</script>';
   const wide = sample(1);
@@ -317,6 +344,12 @@ try {
   assert.ok(await locate("#fields tr").evaluate(tr => tr.getBoundingClientRect().right <= innerWidth));
   await click("#previous");
   assert.equal(await firstVisibleField(), "449");
+  await fieldQuery.focus();
+  await press("Enter");
+  await locate("#sheet").waitFor({ state: "hidden" });
+  assert.ok(await focused(".data-row[aria-pressed=true]"));
+  await press("Control+Shift+f");
+  assert.equal(await fieldQuery.inputValue(), "结算金额 450");
   await press("Escape");
   assert.ok(await locate("#sheet").isVisible());
   assert.equal(await firstVisibleField(), "449");
