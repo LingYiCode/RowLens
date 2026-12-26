@@ -1,6 +1,6 @@
 //! Detail navigation tracks actual column indices, not positions in a filtered
 //! list. Header matching is independent of the selected difference.
-use gpui::{Context, Div, ScrollStrategy, UniformListScrollHandle, Window, prelude::*, px, rgb};
+use gpui::{Context, Div, ScrollStrategy, UniformListScrollHandle, Window, prelude::*, px};
 use reconcile::{Difference, Kind};
 
 use super::{
@@ -256,6 +256,7 @@ impl Desk {
     }
 
     pub(super) fn field_tools(&self, r: &Review, cx: &mut Context<Self>) -> Div {
+        let ui = self.theme;
         let shortcut = if cfg!(target_os = "macos") {
             "按字段名筛选   ⌘ + Shift + F"
         } else {
@@ -267,20 +268,20 @@ impl Desk {
             .flex_none()
             .h(px(46.))
             .border_t_1()
-            .border_color(rgb(LINE))
+            .border_color(ui.paint(LINE))
             .px(px(9.))
             .gap(px(4.))
             .when(!r.fields.open, |tools| {
                 tools
                     .child(
-                        ghost("fields-open")
-                            .child(icon(i::SEARCH, 15.))
+                        ui.ghost("fields-open")
+                            .child(ui.icon(i::SEARCH, 15.))
                             .child("筛选字段")
-                            .tooltip(tip(shortcut))
+                            .tooltip(ui.tip(shortcut))
                             .on_click(cx.listener(|view, _, w, cx| view.open_fields(w, cx))),
                     )
                     .child(
-                        text("点击字段查看或复制原值", 12., MUTED)
+                        ui.text("点击字段查看或复制原值", 12., MUTED)
                             .truncate()
                             .flex_1(),
                     )
@@ -296,29 +297,29 @@ impl Desk {
                             cx,
                         )
                         .flex_1()
-                        .tooltip(tip(shortcut)),
+                        .tooltip(ui.tip(shortcut)),
                     )
                     .child(
-                        text(format!("{matched} 项"), 12., MUTED)
+                        ui.text(format!("{matched} 项"), 12., MUTED)
                             .w(px(51.))
                             .text_center()
                             .flex_none(),
                     )
                     .child(
-                        symbol("fields-close", i::X, "清除条件并关闭字段筛选   Esc")
+                        ui.symbol("fields-close", i::X, "清除条件并关闭字段筛选   Esc")
                             .on_click(cx.listener(|view, _, w, cx| view.close_fields(w, cx))),
                     )
             })
-            .child(rule())
+            .child(ui.rule())
             .child(
-                symbol("row-up", i::ARROW_UP, "上一条列表记录   ↑")
+                ui.symbol("row-up", i::ARROW_UP, "上一条列表记录   ↑")
                     .when(r.position() == 0, |b| b.opacity(0.35).cursor_default())
                     .when(r.position() > 0, |b| {
                         b.on_click(cx.listener(|app, _, _, cx| app.move_row(false, false, cx)))
                     }),
             )
             .child(
-                symbol("row-down", i::ARROW_DOWN, "下一条列表记录   ↓")
+                ui.symbol("row-down", i::ARROW_DOWN, "下一条列表记录   ↓")
                     .when(r.position() + 1 >= total, |b| {
                         b.opacity(0.35).cursor_default()
                     })

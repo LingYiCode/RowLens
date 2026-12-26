@@ -1,6 +1,6 @@
 //! No table I/O on GPUI's event thread. Keep only the newest progress event.
 use super::{Desk, icons as i, review::Review, setup::Source, style::*};
-use gpui::{Context, Div, FontWeight, div, prelude::*, px, relative, rgb};
+use gpui::{Context, Div, FontWeight, div, prelude::*, px, relative};
 use reconcile::{Comparison, Difference, Kind, Options, Phase, Progress};
 use std::{
     ops::Range,
@@ -394,6 +394,7 @@ impl Desk {
     }
 
     pub(super) fn progress_view(&self, job: &Job, cx: &mut Context<Self>) -> Div {
+        let ui = self.theme;
         let exporting = job.mode == TaskType::Export;
         let latest = job.latest.lock().ok().and_then(|l| *l).unwrap_or(Progress {
             phase: if exporting {
@@ -438,17 +439,17 @@ impl Desk {
                     .w_full()
                     .max_w(px(550.))
                     .rounded(px(18.))
-                    .bg(rgb(PAPER))
+                    .bg(ui.paint(PAPER))
                     .border_1()
-                    .border_color(rgb(LINE))
+                    .border_color(ui.paint(LINE))
                     .p(px(32.))
                     .gap(px(20.))
                     .child(
                         row()
                             .justify_between()
-                            .child(title(if stopped { "正在取消" } else { stage }, 21.))
+                            .child(ui.title(if stopped { "正在取消" } else { stage }, 21.))
                             .child(
-                                text(format!("{:.0}%", fraction * 100.), 20., GREEN)
+                                ui.text(format!("{:.0}%", fraction * 100.), 20., GREEN)
                                     .font_weight(FontWeight::SEMIBOLD),
                             ),
                     )
@@ -457,16 +458,16 @@ impl Desk {
                             .h(px(7.))
                             .w_full()
                             .rounded_full()
-                            .bg(rgb(FAINT))
+                            .bg(ui.paint(FAINT))
                             .child(
                                 div()
                                     .h_full()
                                     .rounded_full()
-                                    .bg(rgb(GREEN))
+                                    .bg(ui.paint(GREEN))
                                     .w(relative(fraction)),
                             ),
                     )
-                    .child(text(hint, 14., TEXT))
+                    .child(ui.text(hint, 14., TEXT))
                     .child(
                         row()
                             .justify_between()
@@ -474,15 +475,15 @@ impl Desk {
                             .child(
                                 row()
                                     .gap(px(6.))
-                                    .text_color(rgb(MUTED))
-                                    .child(icon(i::CLOCK3, 15.))
-                                    .child(text(elapsed(job.since.elapsed()), 13., MUTED)),
+                                    .text_color(ui.paint(MUTED))
+                                    .child(ui.icon(i::CLOCK3, 15.))
+                                    .child(ui.text(elapsed(job.since.elapsed()), 13., MUTED)),
                             )
                             .when(!stopped, |row| {
                                 row.child(
-                                    button("cancel-progress")
+                                    ui.button("cancel-progress")
                                         .child("取消")
-                                        .child(keycap("Esc"))
+                                        .child(ui.keycap("Esc"))
                                         .on_click(cx.listener(|app, _, _, cx| app.cancel(cx))),
                                 )
                             }),

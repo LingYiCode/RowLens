@@ -1,6 +1,11 @@
 //! Exercise the built-in CSV demo across real GPUI frames, including keyboard
 //! navigation, IME composition and superseded searches on each native OS.
-use super::{Desk, dialogs::Dialog, lookup::Mode};
+use super::{
+    Desk,
+    dialogs::Dialog,
+    lookup::Mode,
+    theme::{Appearance, Theme},
+};
 use gpui::{Context, EntityInputHandler, FontWeight, Window, px};
 use reconcile::Kind;
 
@@ -67,7 +72,8 @@ impl Desk {
             cx.quit();
             return;
         };
-        if !r.painted.get() || self.dialog.is_some() {
+        let preferences = matches!(self.dialog, Some(Dialog::Preferences(_)));
+        if !r.painted.get() || self.dialog.is_some() && !preferences {
             cx.quit();
             return;
         }
@@ -143,6 +149,25 @@ impl Desk {
                 self.smoke_query(Mode::Key, "missing", w, cx);
             }
             15 if source == Some(10) && r.hits == Some(0..0) && self.query.focus.is_focused(w) => {
+                self.open_preferences(w, cx);
+                self.set_appearance(Appearance::Dark, cx);
+            }
+            16 if preferences
+                && self.theme == Theme::Dark
+                && self.modal_focus.contains_focused(w, cx) =>
+            {
+                self.set_appearance(Appearance::Light, cx);
+            }
+            17 if preferences && self.theme == Theme::Light => {
+                self.set_appearance(Appearance::System, cx);
+                self.dismiss(w, cx);
+            }
+            18 if source == Some(10)
+                && r.hits == Some(0..0)
+                && self.query.focus.is_focused(w)
+                && self.settings.reduce_motion
+                && self.settings.appearance == Appearance::System =>
+            {
                 complete.set(true);
                 cx.quit();
             }
@@ -168,6 +193,10 @@ impl Desk {
         if step == 0 {
             self.setup_key("f", true, false, w, cx);
             self.replace_and_mark_text_in_range(None, "明细", None, w, cx);
+            self.open_preferences(w, cx);
+            if self.dialog.is_some() {
+                return false;
+            }
             self.setup_key("enter", true, false, w, cx);
             self.setup_key("enter", false, false, w, cx);
             if self.job.is_some() || self.order.indices() != [0, 1] {

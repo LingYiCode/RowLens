@@ -4,27 +4,12 @@ use std::time::Duration;
 
 use gpui::{
     AnyView, App, AssetSource, Context, Div, ElementId, FontWeight, SharedString, Stateful, Svg,
-    Window, div, prelude::*, px, rgb, svg,
+    Window, div, prelude::*, px, svg,
 };
 
 use super::icons as i;
 
-pub(super) const INK: u32 = 0x172f2b;
-pub(super) const TEXT: u32 = 0x374d48;
-pub(super) const MUTED: u32 = 0x596f67;
-pub(super) const PAPER: u32 = 0xffffff;
-pub(super) const CANVAS: u32 = 0xf5f7f6;
-pub(super) const LINE: u32 = 0xdce4e0;
-pub(super) const CONTROL: u32 = 0x758a82;
-pub(super) const FAINT: u32 = 0xebefed;
-pub(super) const GREEN: u32 = 0x106c5b;
-pub(super) const MINT: u32 = 0xe4f4ed;
-pub(super) const PURPLE: u32 = 0x5361a7;
-pub(super) const LILAC: u32 = 0xeff1ff;
-pub(super) const RED: u32 = 0xb33e3b;
-pub(super) const ROSE: u32 = 0xffeeed;
-pub(super) const AMBER: u32 = 0x965008;
-pub(super) const SAND: u32 = 0xfff3df;
+pub(super) use super::theme::*;
 
 pub(super) struct Art;
 
@@ -34,6 +19,8 @@ impl AssetSource for Art {
             "rowlens.svg" => include_bytes!("../../assets/desktop/rowlens.svg"),
             "before.svg" => include_bytes!("../../assets/desktop/before.svg"),
             "after.svg" => include_bytes!("../../assets/desktop/after.svg"),
+            "before-dark.svg" => include_bytes!("../../assets/desktop/before-dark.svg"),
+            "after-dark.svg" => include_bytes!("../../assets/desktop/after-dark.svg"),
             _ => return Ok(None),
         };
         Ok(Some(Cow::Borrowed(sheet)))
@@ -44,6 +31,8 @@ impl AssetSource for Art {
             "rowlens.svg".into(),
             "before.svg".into(),
             "after.svg".into(),
+            "before-dark.svg".into(),
+            "after-dark.svg".into(),
         ])
     }
 }
@@ -56,181 +45,195 @@ pub(super) fn row() -> Div {
     div().flex().flex_row().items_center().min_w_0()
 }
 
-pub(super) fn rule() -> Div {
-    div().w(px(1.)).h(px(18.)).flex_none().bg(rgb(LINE))
-}
+impl Theme {
+    pub(super) fn rule(self) -> Div {
+        div().w(px(1.)).h(px(18.)).flex_none().bg(self.paint(LINE))
+    }
 
-pub(super) fn text(value: impl Into<SharedString>, size: f32, color: u32) -> Div {
-    div()
-        .min_w_0()
-        .text_size(px(size))
-        .line_height(px(size + 7.))
-        .text_color(rgb(color))
-        .child(value.into())
-}
+    pub(super) fn text(self, value: impl Into<SharedString>, size: f32, color: Tone) -> Div {
+        div()
+            .min_w_0()
+            .text_size(px(size))
+            .line_height(px(size + 7.))
+            .text_color(self.paint(color))
+            .child(value.into())
+    }
 
-pub(super) fn title(value: impl Into<SharedString>, size: f32) -> Div {
-    text(value, size, INK).font_weight(FontWeight::SEMIBOLD)
-}
+    pub(super) fn title(self, value: impl Into<SharedString>, size: f32) -> Div {
+        self.text(value, size, INK)
+            .font_weight(FontWeight::SEMIBOLD)
+    }
 
-pub(super) fn icon(bytes: &'static [u8], size: f32) -> Svg {
-    svg()
-        .data(bytes)
-        .size(px(size))
-        .flex_none()
-        .text_color(rgb(TEXT))
-}
+    pub(super) fn icon(self, bytes: &'static [u8], size: f32) -> Svg {
+        svg()
+            .data(bytes)
+            .size(px(size))
+            .flex_none()
+            .text_color(self.paint(TEXT))
+    }
 
-pub(super) fn tag(label: &'static str, side: usize) -> Div {
-    let (fg, bg) = if side == 0 {
-        (PURPLE, LILAC)
-    } else {
-        (GREEN, MINT)
-    };
-    text(label, 12., fg)
-        .flex_none()
-        .bg(rgb(bg))
-        .rounded(px(5.))
-        .px(px(7.))
-        .py(px(2.))
-        .font_weight(FontWeight::SEMIBOLD)
-}
+    pub(super) fn tag(self, label: &'static str, side: usize) -> Div {
+        let (fg, bg) = if side == 0 {
+            (PURPLE, LILAC)
+        } else {
+            (GREEN, MINT)
+        };
+        self.text(label, 12., fg)
+            .flex_none()
+            .bg(self.paint(bg))
+            .rounded(px(5.))
+            .px(px(7.))
+            .py(px(2.))
+            .font_weight(FontWeight::SEMIBOLD)
+    }
 
-pub(super) fn check(marked: bool) -> Div {
-    row()
-        .flex_none()
-        .size(px(17.))
-        .rounded(px(5.))
-        .border_1()
-        .justify_center()
-        .border_color(rgb(if marked { GREEN } else { CONTROL }))
-        .bg(rgb(if marked { GREEN } else { PAPER }))
-        .when(marked, |el| {
-            el.child(icon(i::CHECK, 14.).text_color(rgb(PAPER)))
-        })
-}
+    pub(super) fn check(self, marked: bool) -> Div {
+        row()
+            .flex_none()
+            .size(px(17.))
+            .rounded(px(5.))
+            .border_1()
+            .justify_center()
+            .border_color(self.paint(if marked { GREEN } else { CONTROL }))
+            .bg(self.paint(if marked { GREEN } else { PAPER }))
+            .when(marked, |el| {
+                el.child(self.icon(i::CHECK, 14.).text_color(self.paint(ON_GREEN)))
+            })
+    }
 
-pub(super) fn clickable(id: impl Into<ElementId>) -> Stateful<Div> {
-    row()
-        .id(id)
-        .cursor_pointer()
-        .tab_index(0)
-        .focus_visible(|s| {
-            s.border_color(rgb(GREEN))
-                .bg(rgb(MINT))
-                .text_color(rgb(INK))
-        })
-}
+    pub(super) fn focus_ring(self, tone: Tone) -> Vec<gpui::BoxShadow> {
+        vec![
+            gpui::BoxShadow::new(px(0.), px(0.), self.paint(tone).into())
+                .spread_radius(px(2.))
+                .inset(),
+        ]
+    }
 
-pub(super) fn button(id: impl Into<ElementId>) -> Stateful<Div> {
-    clickable(id)
-        .flex_none()
-        .justify_center()
-        .h(px(34.))
-        .px(px(12.))
-        .gap(px(7.))
-        .rounded(px(10.))
-        .text_size(px(13.))
-        .line_height(px(20.))
-        .font_weight(FontWeight::MEDIUM)
-        .whitespace_nowrap()
-        .text_color(rgb(TEXT))
-        .border_1()
-        .border_color(rgb(0xbacbc5))
-        .bg(rgb(PAPER))
-        .hover(|s| s.bg(rgb(CANVAS)).border_color(rgb(CONTROL)))
-        .active(|s| s.bg(rgb(0xe1ebe7)))
-}
-
-pub(super) fn primary(id: impl Into<ElementId>, enabled: bool) -> Stateful<Div> {
-    let base = row()
-        .id(id)
-        .flex_none()
-        .justify_center()
-        .h(px(38.))
-        .px(px(17.))
-        .gap(px(8.))
-        .rounded(px(11.))
-        .text_size(px(14.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .whitespace_nowrap()
-        .text_color(rgb(PAPER))
-        .border_1();
-    if enabled {
-        base.bg(rgb(GREEN))
-            .border_color(rgb(0x0f6655))
+    pub(super) fn clickable(self, id: impl Into<ElementId>) -> Stateful<Div> {
+        row()
+            .id(id)
             .cursor_pointer()
             .tab_index(0)
-            .focus_visible(|s| s.border_color(rgb(INK)).bg(rgb(0x0a4d41)))
-            .hover(|s| s.bg(rgb(0x0c5d4f)))
-            .active(|s| s.bg(rgb(0x10463b)))
-    } else {
-        base.bg(rgb(0xdfe7e3))
-            .border_color(rgb(0xdfe7e3))
-            .text_color(rgb(0x526a62))
+            .focus_visible(|s| s.shadow(self.focus_ring(GREEN)))
+    }
+
+    pub(super) fn button(self, id: impl Into<ElementId>) -> Stateful<Div> {
+        self.clickable(id)
+            .flex_none()
+            .justify_center()
+            .h(px(34.))
+            .px(px(12.))
+            .gap(px(7.))
+            .rounded(px(10.))
+            .text_size(px(13.))
+            .line_height(px(20.))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .text_color(self.paint(TEXT))
+            .border_1()
+            .border_color(self.paint(BUTTON_EDGE))
+            .bg(self.paint(PAPER))
+            .hover(|s| s.bg(self.paint(CANVAS)).border_color(self.paint(CONTROL)))
+            .active(|s| s.bg(self.paint(PRESS)))
+    }
+
+    pub(super) fn primary(self, id: impl Into<ElementId>, enabled: bool) -> Stateful<Div> {
+        let base = row()
+            .id(id)
+            .flex_none()
+            .justify_center()
+            .h(px(38.))
+            .px(px(17.))
+            .gap(px(8.))
+            .rounded(px(11.))
+            .text_size(px(14.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .whitespace_nowrap()
+            .text_color(self.paint(ON_GREEN))
+            .border_1();
+        if enabled {
+            base.bg(self.paint(GREEN))
+                .border_color(self.paint(GREEN_EDGE))
+                .cursor_pointer()
+                .tab_index(0)
+                .focus_visible(|s| {
+                    s.border_color(self.paint(INK))
+                        .bg(self.paint(GREEN_FOCUS))
+                        .shadow(self.focus_ring(ON_GREEN))
+                })
+                .hover(|s| s.bg(self.paint(GREEN_HOVER)))
+                .active(|s| s.bg(self.paint(GREEN_PRESS)))
+        } else {
+            base.bg(self.paint(DISABLED))
+                .border_color(self.paint(DISABLED))
+                .text_color(self.paint(ON_DISABLED))
+        }
+    }
+
+    pub(super) fn ghost(self, id: impl Into<ElementId>) -> Stateful<Div> {
+        self.clickable(id)
+            .flex_none()
+            .justify_center()
+            .h(px(32.))
+            .px(px(9.))
+            .gap(px(6.))
+            .rounded(px(9.))
+            .text_size(px(13.))
+            .line_height(px(19.))
+            .whitespace_nowrap()
+            .text_color(self.paint(TEXT))
+            .hover(|s| s.bg(self.paint(HOVER)).text_color(self.paint(INK)))
+            .active(|s| s.bg(self.paint(PRESS)))
+    }
+
+    pub(super) fn symbol(
+        self,
+        id: impl Into<ElementId>,
+        bytes: &'static [u8],
+        name: &'static str,
+    ) -> Stateful<Div> {
+        self.ghost(id)
+            .w(px(32.))
+            .px_0()
+            .child(self.icon(bytes, 16.))
+            .tooltip(self.tip(name))
+            .tooltip_show_delay(Duration::from_millis(400))
+    }
+
+    pub(super) fn keycap(self, label: impl Into<SharedString>) -> Div {
+        self.text(label, 12., MUTED)
+            .flex_none()
+            .bg(self.paint(CANVAS))
+            .border_1()
+            .border_color(self.paint(LINE))
+            .px(px(6.))
+            .py(px(1.))
+            .rounded(px(5.))
     }
 }
-
-pub(super) fn ghost(id: impl Into<ElementId>) -> Stateful<Div> {
-    clickable(id)
-        .flex_none()
-        .justify_center()
-        .h(px(32.))
-        .px(px(9.))
-        .gap(px(6.))
-        .rounded(px(9.))
-        .text_size(px(13.))
-        .line_height(px(19.))
-        .whitespace_nowrap()
-        .text_color(rgb(TEXT))
-        .hover(|s| s.bg(rgb(0xeef2f0)).text_color(rgb(INK)))
-        .active(|s| s.bg(rgb(0xdde9e4)))
-}
-
-pub(super) fn symbol(
-    id: impl Into<ElementId>,
-    bytes: &'static [u8],
-    name: &'static str,
-) -> Stateful<Div> {
-    ghost(id)
-        .w(px(32.))
-        .px_0()
-        .child(icon(bytes, 16.))
-        .tooltip(tip(name))
-        .tooltip_show_delay(Duration::from_millis(400))
-}
-
-pub(super) fn keycap(label: impl Into<SharedString>) -> Div {
-    text(label, 12., MUTED)
-        .flex_none()
-        .bg(rgb(CANVAS))
-        .border_1()
-        .border_color(rgb(LINE))
-        .px(px(6.))
-        .py(px(1.))
-        .rounded(px(5.))
-}
-
-struct Tip(SharedString);
+struct Tip(SharedString, Theme);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        text(self.0.clone(), 12., PAPER)
+        self.1
+            .text(self.0.clone(), 12., ON_TIP)
             .max_w(px(410.))
             .rounded(px(6.))
-            .bg(rgb(0x213b35))
+            .bg(self.1.paint(TIP))
             .px(px(10.))
             .py(px(5.))
             .shadow_sm()
     }
 }
 
-pub(super) fn tip(
-    label: impl Into<SharedString>,
-) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let label = label.into();
-    move |_, cx| cx.new(|_| Tip(label.clone())).into()
+impl Theme {
+    pub(super) fn tip(
+        self,
+        label: impl Into<SharedString>,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+        let label = label.into();
+        move |_, cx| cx.new(|_| Tip(label.clone(), self)).into()
+    }
 }
-
 pub(super) fn compact(value: &str, max: usize) -> String {
     let mut chars = value.chars();
     let mut result = chars

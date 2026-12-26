@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="348" height="216" viewBox="0 0 174 108">
+  <defs>
+    <linearGradient id="paper" x1=".34" y1=".24" x2=".82" y2="1">
+      <stop stop-color="#212d31"/><stop offset="1" stop-color="#30395e"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="87" cy="94" rx="48" ry="4" fill="#b7c3ff" opacity=".08"/>
+  <g transform="rotate(-9 87 54)">
+    <rect x="46" y="16" width="82" height="76" rx="13" fill="#384772" stroke="#7889bc"/>
+    <path d="M57 24h58M57 30h58" stroke="#a3b5bd" stroke-linecap="round" stroke-width="2"/>
+  </g>
+  <g transform="rotate(4 87 54)">
+    <rect x="46" y="13" width="82" height="78" rx="13" fill="#b7c3ff" opacity=".1"/>
+    <rect x="46" y="10" width="82" height="78" rx="13" fill="url(#paper)" stroke="#7889bc" stroke-width="1.3"/>
+    <path d="M47 23q0-12 12-12h56q12 0 12 12v4H47Z" fill="#30395e"/>
+    <path d="M47 27h80M86 28v59" stroke="#7889bc" stroke-opacity=".52"/>
+    <g fill="none" stroke-linecap="round">
+      <path d="M57 19h16m20 0h10" stroke="#b7c3ff" stroke-width="3"/>
+      <path d="M57 36h18m18 0h21M57 50h13m23 0h16M57 64h20m16 0h13M57 78h15m21 0h20"
+            stroke="#b7c3ff" stroke-opacity=".3" stroke-width="3"/>
+      <rect x="40" y="45" width="94" height="14" rx="7" fill="#b7c3ff" opacity=".12"/>
+      <rect x="40" y="43" width="94" height="14" rx="7" fill="#b7c3ff"/>
+      <path d="M55 50h21m17 0h24" stroke="#16242a" stroke-width="3"/>
+    </g>
+  </g>
+</svg>

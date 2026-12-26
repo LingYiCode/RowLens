@@ -1,5 +1,5 @@
 //! Modal actions share a focus boundary, Escape handling, and a fixed title bar.
-use gpui::{ClipboardItem, Context, Div, FontWeight, Window, div, prelude::*, px, rgb, rgba};
+use gpui::{ClipboardItem, Context, Div, FontWeight, Window, div, prelude::*, px};
 
 use super::{
     Desk, icons as i,
@@ -10,7 +10,7 @@ use super::{
 
 pub(super) enum Dialog {
     Error(String),
-    Preferences,
+    Preferences(gpui::FocusHandle),
     Shortcuts,
     Delimiter(usize),
     Field(usize),
@@ -18,6 +18,17 @@ pub(super) enum Dialog {
 }
 
 impl Desk {
+    pub(super) fn open_preferences(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if [&self.query, &self.column_query, &self.field_query]
+            .iter()
+            .any(|input| input.focus.is_focused(w) && input.marked.is_some())
+        {
+            return;
+        }
+        let previous = w.focused(cx).unwrap_or_else(|| self.focus.clone());
+        self.show_dialog(Dialog::Preferences(previous), w, cx);
+    }
+
     pub(super) fn show_dialog(&mut self, dialog: Dialog, w: &mut Window, cx: &mut Context<Self>) {
         if self.job.is_some() || self.native_dialog {
             return;
@@ -32,8 +43,11 @@ impl Desk {
         if self.native_dialog {
             return;
         }
-        self.dialog = None;
-        self.focus.focus(w, cx);
+        if let Some(Dialog::Preferences(previous)) = self.dialog.take() {
+            previous.focus(w, cx);
+        } else {
+            self.focus.focus(w, cx);
+        }
         cx.notify();
     }
 
@@ -130,9 +144,10 @@ impl Desk {
     }
 
     pub(super) fn dialog_view(&self, dialog: &Dialog, cx: &mut Context<Self>) -> Div {
+        let ui = self.theme;
         let (heading, content) = match dialog {
             Dialog::Shortcuts => ("快捷键", self.shortcuts()),
-            Dialog::Preferences => ("偏好设置", self.preferences(cx)),
+            Dialog::Preferences(_) => ("偏好设置", self.preferences(cx)),
             Dialog::Error(message) => (
                 "操作未完成",
                 col()
@@ -142,11 +157,11 @@ impl Desk {
                             .id("message")
                             .max_h(px(220.))
                             .overflow_y_scroll()
-                            .child(text(compact(message, 2500), 14., TEXT)),
+                            .child(ui.text(compact(message, 2500), 14., TEXT)),
                     )
                     .child(
                         row().justify_end().child(
-                            primary("ack", true)
+                            ui.primary("ack", true)
                                 .child("知道了")
                                 .on_click(cx.listener(|view, _, w, cx| view.dismiss(w, cx))),
                         ),
@@ -161,16 +176,16 @@ impl Desk {
             .max_h(px(if self.compact { 535. } else { 630. }))
             .rounded(px(15.))
             .shadow_lg()
-            .bg(rgb(PAPER))
+            .bg(ui.paint(PAPER))
             .child(
                 row()
                     .flex_none()
                     .pt(px(16.))
                     .px(px(21.))
                     .justify_between()
-                    .child(title(heading, 19.))
+                    .child(ui.title(heading, 19.))
                     .child(
-                        symbol("close-modal", i::X, "关闭   Esc")
+                        ui.symbol("close-modal", i::X, "关闭   Esc")
                             .on_click(cx.listener(|view, _, w, cx| view.dismiss(w, cx))),
                     ),
             )
@@ -194,7 +209,7 @@ impl Desk {
                     .absolute()
                     .inset_0()
                     .id("backdrop")
-                    .bg(rgba(0x102c265c))
+                    .bg(ui.scrim())
                     .on_click(cx.listener(|view, _, w, cx| view.dismiss(w, cx))),
             )
             .child(
@@ -210,6 +225,7 @@ impl Desk {
     }
 
     fn shortcuts(&self) -> Div {
+        let ui = self.theme;
         let cmd = if cfg!(target_os = "macos") {
             "⌘"
         } else {
@@ -234,6 +250,7 @@ impl Desk {
             ("复制所选匹配键", format!("{cmd} + C")),
             ("导出结果", format!("{cmd} + E")),
             ("新建对账", format!("{cmd} + N")),
+            ("外观与偏好设置", format!("{cmd} + ,")),
             ("关闭查找或弹窗、取消处理、调整对账", "Esc".to_owned()),
         ];
         col()
@@ -243,23 +260,56 @@ impl Desk {
                     .h(px(if self.compact { 22. } else { 25. }))
                     .flex_none()
                     .justify_between()
-                    .child(text(name, 14., TEXT))
-                    .child(keycap(key))
+                    .child(ui.text(name, 14., TEXT))
+                    .child(ui.keycap(key))
             }))
     }
 
     fn preferences(&self, cx: &mut Context<Self>) -> Div {
+        let ui = self.theme;
         let path = self.settings.temp_dir.as_ref().map_or_else(
             || "系统临时目录".into(),
             |p| p.to_string_lossy().into_owned(),
         );
         col()
-            .gap(px(20.))
+            .gap(px(if self.compact { 14. } else { 19. }))
+            .child(
+                col().gap(px(8.)).child(ui.title("外观", 14.)).child(
+                    row().gap(px(9.)).children(
+                        [
+                            (Appearance::System, "跟随系统", i::MONITOR),
+                            (Appearance::Light, "浅色", i::SUN),
+                            (Appearance::Dark, "深色", i::MOON),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (appearance, label, glyph))| {
+                            let active = self.settings.appearance == appearance;
+                            let color = ui.paint(if active { GREEN } else { TEXT });
+                            ui.button(("appearance", index))
+                                .flex_1()
+                                .h(px(38.))
+                                .text_color(color)
+                                .child(ui.icon(glyph, 16.).text_color(color))
+                                .child(label)
+                                .when(active, |button| {
+                                    button
+                                        .bg(ui.paint(MINT))
+                                        .border_color(color)
+                                        .child(ui.icon(i::CHECK, 14.).text_color(color))
+                                })
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.set_appearance(appearance, cx);
+                                }))
+                        }),
+                    ),
+                ),
+            )
             .child(
                 col()
                     .gap(px(8.))
-                    .child(title("排序缓冲区", 14.))
-                    .child(text(
+                    .child(ui.title("排序缓冲区", 14.))
+                    .child(ui.text(
                         "仅控制排序内存。大文件还需要充足的临时磁盘空间。",
                         13.,
                         MUTED,
@@ -268,13 +318,13 @@ impl Desk {
                         row()
                             .gap(px(9.))
                             .children([24, 48, 96, 192].into_iter().map(|m| {
-                                button(("budget", m))
+                                ui.button(("budget", m))
                                     .flex_1()
                                     .child(format!("{m} MiB"))
                                     .when(self.settings.memory_mib == m, |b| {
-                                        b.bg(rgb(MINT))
-                                            .text_color(rgb(GREEN))
-                                            .border_color(rgb(GREEN))
+                                        b.bg(ui.paint(MINT))
+                                            .text_color(ui.paint(GREEN))
+                                            .border_color(ui.paint(GREEN))
                                     })
                                     .on_click(cx.listener(move |view, _, _, cx| {
                                         view.settings.memory_mib = m;
@@ -284,38 +334,40 @@ impl Desk {
                     ),
             )
             .child(
-                col().gap(px(8.)).child(title("临时文件位置", 14.)).child(
-                    row()
-                        .id("directory")
-                        .gap(px(8.))
-                        .text_color(rgb(MUTED))
-                        .child(icon(i::HARD_DRIVE, 16.))
-                        .child(text(path.clone(), 13., TEXT).truncate().flex_1())
-                        .tooltip(tip(path))
-                        .when(self.settings.temp_dir.is_some(), |d| {
-                            d.child(
-                                symbol("clear-directory", i::ROTATE_CCW, "恢复默认").on_click(
-                                    cx.listener(|v, _, _, cx| {
-                                        v.settings.temp_dir = None;
-                                        cx.notify();
-                                    }),
-                                ),
-                            )
-                        })
-                        .child(
-                            button("folder")
-                                .child("选择文件夹")
-                                .on_click(cx.listener(|v, _, w, cx| v.choose_temp(w, cx))),
-                        ),
-                ),
+                col()
+                    .gap(px(8.))
+                    .child(ui.title("临时文件位置", 14.))
+                    .child(
+                        row()
+                            .id("directory")
+                            .gap(px(8.))
+                            .text_color(ui.paint(MUTED))
+                            .child(ui.icon(i::HARD_DRIVE, 16.))
+                            .child(ui.text(path.clone(), 13., TEXT).truncate().flex_1())
+                            .tooltip(ui.tip(path))
+                            .when(self.settings.temp_dir.is_some(), |d| {
+                                d.child(
+                                    ui.symbol("clear-directory", i::ROTATE_CCW, "恢复默认")
+                                        .on_click(cx.listener(|v, _, _, cx| {
+                                            v.settings.temp_dir = None;
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .child(
+                                ui.button("folder")
+                                    .child("选择文件夹")
+                                    .on_click(cx.listener(|v, _, w, cx| v.choose_temp(w, cx))),
+                            ),
+                    ),
             )
             .child(
-                clickable("motion")
+                ui.clickable("motion")
                     .gap(px(9.))
                     .rounded(px(5.))
                     .py(px(4.))
-                    .child(check(self.settings.reduce_motion))
-                    .child(text("减少动态效果", 14., TEXT))
+                    .child(ui.check(self.settings.reduce_motion))
+                    .child(ui.text("减少动态效果", 14., TEXT))
                     .on_click(cx.listener(|v, _, _, cx| {
                         v.settings.reduce_motion = !v.settings.reduce_motion;
                         cx.notify();
@@ -326,10 +378,10 @@ impl Desk {
                     .justify_between()
                     .pt(px(13.))
                     .border_t_1()
-                    .border_color(rgb(LINE))
-                    .child(text("设置仅在本次应用运行期间有效", 13., MUTED))
+                    .border_color(ui.paint(LINE))
+                    .child(ui.text("设置仅在本次应用运行期间有效", 13., MUTED))
                     .child(
-                        primary("pref-ok", true)
+                        ui.primary("pref-ok", true)
                             .child("完成")
                             .on_click(cx.listener(|app, _, w, cx| app.dismiss(w, cx))),
                     ),
@@ -337,23 +389,24 @@ impl Desk {
     }
 
     fn delimiters(&self, side: usize, cx: &mut Context<Self>) -> Div {
+        let ui = self.theme;
         let Some(source) = &self.sources[side] else {
             return col();
         };
         let opts = [None, Some(b','), Some(b'\t'), Some(b';'), Some(b'|')];
         col()
             .gap(px(6.))
-            .child(text(source.name(), 14., TEXT).truncate().mb(px(7.)))
+            .child(ui.text(source.name(), 14., TEXT).truncate().mb(px(7.)))
             .children(opts.into_iter().enumerate().map(|(ix, delim)| {
                 let selected = delim == source.input.delimiter;
-                ghost(("separator", ix))
+                ui.ghost(("separator", ix))
                     .justify_between()
                     .h(px(38.))
                     .child(delimiter_name(delim))
                     .when(selected, |d| {
-                        d.bg(rgb(MINT))
-                            .text_color(rgb(GREEN))
-                            .child(icon(i::CHECK, 16.).text_color(rgb(GREEN)))
+                        d.bg(ui.paint(MINT))
+                            .text_color(ui.paint(GREEN))
+                            .child(ui.icon(i::CHECK, 16.).text_color(ui.paint(GREEN)))
                     })
                     .on_click(cx.listener(move |app, _, w, cx| {
                         app.dismiss(w, cx);
@@ -365,10 +418,11 @@ impl Desk {
     }
 
     fn field_dialog(&self, ix: usize, cx: &mut Context<Self>) -> Div {
+        let ui = self.theme;
         let Some(r) = &self.review else { return col() };
         col()
             .gap(px(12.))
-            .child(title(r.field_name(ix), 15.).truncate())
+            .child(ui.title(r.field_name(ix), 15.).truncate())
             .children(
                 r.field_values(ix)
                     .into_iter()
@@ -394,7 +448,7 @@ impl Desk {
                             .child(
                                 row()
                                     .justify_between()
-                                    .child(tag(
+                                    .child(ui.tag(
                                         if side == 0 {
                                             "A   原表"
                                         } else {
@@ -404,8 +458,8 @@ impl Desk {
                                     ))
                                     .when(value.is_some(), |d| {
                                         d.child(
-                                            ghost(("copy-value", side))
-                                                .child(icon(i::COPY, 14.))
+                                            ui.ghost(("copy-value", side))
+                                                .child(ui.icon(i::COPY, 14.))
                                                 .child("复制原值")
                                                 .on_click(cx.listener(move |app, _, w, cx| {
                                                     if let Some(raw) = app
@@ -436,21 +490,22 @@ impl Desk {
                                     .max_h(px(118.))
                                     .overflow_y_scroll()
                                     .rounded(px(8.))
-                                    .bg(rgb(CANVAS))
+                                    .bg(ui.paint(CANVAS))
                                     .p(px(12.))
-                                    .child(text(content, 14., TEXT)),
+                                    .child(ui.text(content, 14., TEXT)),
                             )
                     }),
             )
     }
 
     fn export_options(&self, html: bool, all: bool, cx: &mut Context<Self>) -> Div {
+        let ui = self.theme;
         let Some(r) = &self.review else { return col() };
         let kind = if all { None } else { r.kind };
         let count = r.comparison.summary.count(kind);
         col()
             .gap(px(14.))
-            .child(title("导出格式", 14.))
+            .child(ui.title("导出格式", 14.))
             .children(
                 [
                     (
@@ -469,25 +524,25 @@ impl Desk {
                 .into_iter()
                 .map(|(as_html, label, help, glyph)| {
                     let selected = as_html == html;
-                    clickable(("format", usize::from(as_html)))
+                    ui.clickable(("format", usize::from(as_html)))
                         .p(px(13.))
                         .gap(px(12.))
                         .border_1()
                         .rounded(px(9.))
-                        .border_color(rgb(if selected { GREEN } else { LINE }))
-                        .bg(rgb(if selected { 0xf1faf5 } else { PAPER }))
-                        .text_color(rgb(GREEN))
-                        .hover(|s| s.border_color(rgb(GREEN)))
-                        .child(icon(glyph, 24.).text_color(rgb(GREEN)))
+                        .border_color(ui.paint(if selected { GREEN } else { LINE }))
+                        .bg(ui.paint(if selected { SELECTED } else { PAPER }))
+                        .text_color(ui.paint(GREEN))
+                        .hover(|s| s.border_color(ui.paint(GREEN)))
+                        .child(ui.icon(glyph, 24.).text_color(ui.paint(GREEN)))
                         .child(
                             col()
                                 .flex_1()
                                 .gap(px(3.))
-                                .child(title(label, 14.))
-                                .child(text(help, 13., MUTED)),
+                                .child(ui.title(label, 14.))
+                                .child(ui.text(help, 13., MUTED)),
                         )
                         .when(selected, |d| {
-                            d.child(icon(i::CIRCLE_CHECK, 17.).text_color(rgb(GREEN)))
+                            d.child(ui.icon(i::CIRCLE_CHECK, 17.).text_color(ui.paint(GREEN)))
                         })
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.dialog = Some(Dialog::Export { html: as_html, all });
@@ -497,11 +552,11 @@ impl Desk {
             )
             .when_some(r.kind.filter(|_| !r.rows.is_empty()), |d, k| {
                 d.child(
-                    clickable("export-scope")
+                    ui.clickable("export-scope")
                         .gap(px(8.))
                         .py(px(4.))
-                        .child(check(!all))
-                        .child(text(format!("仅导出当前分类「{}」", k.label()), 14., TEXT))
+                        .child(ui.check(!all))
+                        .child(ui.text(format!("仅导出当前分类「{}」", k.label()), 14., TEXT))
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.dialog = Some(Dialog::Export { html, all: !all });
                             cx.notify();
@@ -511,24 +566,24 @@ impl Desk {
             .child(
                 row()
                     .border_t_1()
-                    .border_color(rgb(LINE))
+                    .border_color(ui.paint(LINE))
                     .pt(px(15.))
                     .gap(px(8.))
                     .child(
-                        text(format!("选中 {} 条", number(count)), 13., TEXT)
+                        ui.text(format!("选中 {} 条", number(count)), 13., TEXT)
                             .truncate()
                             .flex_1()
                             .font_weight(FontWeight::MEDIUM),
                     )
                     .child(
-                        button("export-cancel")
+                        ui.button("export-cancel")
                             .child("取消")
                             .on_click(cx.listener(|app, _, w, cx| app.dismiss(w, cx))),
                     )
                     .child(
-                        primary("save", true)
+                        ui.primary("save", true)
                             .child("选择保存位置")
-                            .child(icon(i::ARROW_RIGHT, 15.).text_color(rgb(PAPER)))
+                            .child(ui.icon(i::ARROW_RIGHT, 15.).text_color(ui.paint(ON_GREEN)))
                             .on_click(cx.listener(|app, _, w, cx| app.save(w, cx))),
                     ),
             )

@@ -18,6 +18,12 @@ pub const ARROW_RIGHT_LEFT: &[u8] = glyph!(
 pub const ARROW_RIGHT: &[u8] = glyph!(r#"<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>"#);
 pub const ARROW_LEFT: &[u8] = glyph!(r#"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"#);
 pub const CHECK: &[u8] = glyph!(r#"<path d="M20 6 9 17l-5-5"/>"#);
+pub const MONITOR: &[u8] =
+    glyph!(r#"<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M12 17v4M8 21h8"/>"#);
+pub const SUN: &[u8] = glyph!(
+    r#"<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4"/>"#
+);
+pub const MOON: &[u8] = glyph!(r#"<path d="M20.9 13.3A9 9 0 0 1 10.7 3.1a9 9 0 1 0 10.2 10.2Z"/>"#);
 pub const CHEVRON_LEFT: &[u8] = glyph!(r#"<path d="m15 18-6-6 6-6"/>"#);
 pub const CHEVRON_RIGHT: &[u8] = glyph!(r#"<path d="m9 18 6-6-6-6"/>"#);
 pub const CHEVRONS_LEFT: &[u8] = glyph!(r#"<path d="m11 17-5-5 5-5"/><path d="m18 17-5-5 5-5"/>"#);

@@ -12,6 +12,7 @@ mod scroll;
 mod setup;
 mod smoke;
 mod style;
+mod theme;
 mod work;
 
 use std::{
@@ -24,7 +25,7 @@ use std::{
 use gpui::{
     Animation, AnimationExt, App, Bounds, Context, Div, ExternalPaths, FocusHandle, FontWeight,
     KeyDownEvent, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
-    div, ease_out_quint, img, prelude::*, px, rgb, size,
+    div, ease_out_quint, img, prelude::*, px, size,
 };
 use tempfile::TempDir;
 
@@ -118,6 +119,7 @@ pub fn run() -> anyhow::Result<()> {
 
 #[derive(Default)]
 struct Settings {
+    appearance: Appearance,
     memory_mib: usize,
     temp_dir: Option<PathBuf>,
     reduce_motion: bool,
@@ -130,6 +132,7 @@ struct Notice {
 }
 
 struct Desk {
+    theme: Theme,
     focus: FocusHandle,
     modal_focus: FocusHandle,
     query: lookup::Query,
@@ -165,6 +168,14 @@ struct Desk {
 
 impl Desk {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_window_appearance(window, |view, w, cx| {
+            let theme = view.settings.appearance.resolve(w.appearance());
+            if theme != view.theme {
+                view.theme = theme;
+                cx.notify();
+            }
+        })
+        .detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let font_names = cx.text_system().all_font_names();
@@ -190,6 +201,7 @@ impl Desk {
         };
         font.features = gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]));
         Self {
+            theme: Appearance::System.resolve(window.appearance()),
             focus,
             modal_focus: cx.focus_handle(),
             query: lookup::Query::new(cx.focus_handle()),
@@ -212,6 +224,7 @@ impl Desk {
             header_error: None,
             review: None,
             settings: Settings {
+                appearance: Appearance::System,
                 memory_mib: 48,
                 reduce_motion: cx.reduce_motion(),
                 temp_dir: None,
@@ -225,6 +238,18 @@ impl Desk {
             transition: None,
             scroll_drag: None,
         }
+    }
+
+    fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        if self.settings.appearance == appearance {
+            return;
+        }
+        self.settings.appearance = appearance;
+        // GPUI can override the native title bar on macOS. Clearing the
+        // override resumes system changes even after a manual selection.
+        cx.set_window_appearance(appearance.window_override());
+        self.theme = appearance.resolve(cx.window_appearance());
+        cx.notify();
     }
 
     fn begin_transition(&mut self) {
@@ -304,6 +329,8 @@ impl Desk {
             if key == "escape" {
                 self.cancel(cx);
             }
+        } else if cmd && key == "," {
+            self.open_preferences(window, cx);
         } else if self.review.is_some()
             && (cmd && stroke.modifiers.shift && key == "f"
                 || self.field_query.focus.is_focused(window)
@@ -322,8 +349,6 @@ impl Desk {
             self.show_dialog(Dialog::Shortcuts, window, cx);
         } else if cmd && key == "n" {
             self.reset(cx);
-        } else if cmd && key == "," {
-            self.show_dialog(Dialog::Preferences, window, cx);
         } else if self.review.is_some() {
             self.review_key(key, cmd, window, cx);
         } else {
@@ -332,6 +357,7 @@ impl Desk {
     }
 
     fn top_bar(&self, cx: &mut Context<Self>) -> Div {
+        let ui = self.theme;
         let reviewing = self.review.is_some();
         let controls = !self.job.as_ref().is_some_and(Job::show_progress);
         let title = if reviewing {
@@ -344,36 +370,39 @@ impl Desk {
             .flex_none()
             .px(px(24.))
             .gap(px(10.))
-            .bg(rgb(PAPER))
+            .bg(ui.paint(PAPER))
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(ui.paint(LINE))
             .child(img("rowlens.svg").size(px(32.)))
-            .child(text("行鉴", 18., INK).font_weight(FontWeight::BOLD))
-            .child(text("RowLens", 15., TEXT).font_weight(FontWeight::SEMIBOLD))
-            .child(rule().mx(px(6.)))
-            .child(text(title, 14., MUTED))
+            .child(ui.text("行鉴", 18., INK).font_weight(FontWeight::BOLD))
+            .child(
+                ui.text("RowLens", 15., TEXT)
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(ui.rule().mx(px(6.)))
+            .child(ui.text(title, 14., MUTED))
             .child(div().flex_1())
             .when(controls && reviewing, |bar| {
                 bar.child(
-                    ghost("edit")
-                        .child(icon(i::ARROW_LEFT, 16.))
+                    ui.ghost("edit")
+                        .child(ui.icon(i::ARROW_LEFT, 16.))
                         .child("调整对账")
                         .on_click(cx.listener(|view, _, window, cx| view.edit(window, cx))),
                 )
                 .child(
-                    ghost("reset")
-                        .child(icon(i::PLUS, 16.))
+                    ui.ghost("reset")
+                        .child(ui.icon(i::PLUS, 16.))
                         .child("新建")
                         .on_click(cx.listener(|view, _, _, cx| view.reset(cx))),
                 )
-                .child(rule())
+                .child(ui.rule())
             })
             .when(controls, |bar| {
                 bar.child(
-                    ghost("shortcuts")
-                        .child(icon(i::KEYBOARD, 17.))
+                    ui.ghost("shortcuts")
+                        .child(ui.icon(i::KEYBOARD, 17.))
                         .when(!self.compact || !reviewing, |b| b.child("快捷键"))
-                        .tooltip(tip("快捷键   F1"))
+                        .tooltip(ui.tip("快捷键   F1"))
                         .on_click(
                             cx.listener(|view, _, w, cx| {
                                 view.show_dialog(Dialog::Shortcuts, w, cx)
@@ -381,20 +410,18 @@ impl Desk {
                         ),
                 )
                 .child(
-                    symbol("preferences", i::SLIDERS_HORIZONTAL, "偏好设置").on_click(
-                        cx.listener(|view, _, w, cx| view.show_dialog(Dialog::Preferences, w, cx)),
-                    ),
+                    ui.symbol("preferences", i::SLIDERS_HORIZONTAL, "偏好设置")
+                        .on_click(cx.listener(|view, _, w, cx| view.open_preferences(w, cx))),
                 )
             })
             .when_some(self.review.as_ref().filter(|_| controls), |bar, r| {
                 let can_export = r.comparison.summary.total_differences() > 0;
                 bar.child(
-                    primary("export", can_export)
-                        .child(icon(i::DOWNLOAD, 16.).text_color(rgb(if can_export {
-                            PAPER
-                        } else {
-                            MUTED
-                        })))
+                    ui.primary("export", can_export)
+                        .child(
+                            ui.icon(i::DOWNLOAD, 16.)
+                                .text_color(ui.paint(if can_export { ON_GREEN } else { MUTED })),
+                        )
                         .child("导出结果")
                         .when(can_export, |b| {
                             b.on_click(cx.listener(|view, _, w, cx| view.open_export(w, cx)))
@@ -404,31 +431,32 @@ impl Desk {
     }
 
     fn toast(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let ui = self.theme;
         let notice = self.notice.as_ref()?;
         let inner = row()
             .h(px(48.))
             .px(px(15.))
             .gap(px(11.))
-            .bg(rgb(INK))
-            .text_color(rgb(PAPER))
+            .bg(ui.paint(TIP))
+            .text_color(ui.paint(ON_TIP))
             .rounded(px(10.))
             .shadow_md()
             .occlude()
-            .child(icon(notice.glyph, 18.).text_color(rgb(0x8be4bf)))
-            .child(text(compact(&notice.message, 45), 13., PAPER))
+            .child(ui.icon(notice.glyph, 18.).text_color(ui.paint(TIP_LINK)))
+            .child(ui.text(compact(&notice.message, 45), 13., ON_TIP))
             .when_some(notice.file.clone(), |d, path| {
                 d.child(
-                    clickable("reveal")
-                        .text_color(rgb(0x98edcb))
+                    ui.clickable("reveal")
+                        .text_color(ui.paint(TIP_LINK))
                         .text_size(px(13.))
                         .child("显示文件")
                         .on_click(move |_, _, cx| cx.reveal_path(&path)),
                 )
             })
             .child(
-                clickable("dismiss-toast")
+                ui.clickable("dismiss-toast")
                     .p(px(3.))
-                    .child(icon(i::X, 14.).text_color(rgb(PAPER)))
+                    .child(ui.icon(i::X, 14.).text_color(ui.paint(ON_TIP)))
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.notice = None;
                         cx.notify();
@@ -460,6 +488,7 @@ impl Desk {
 
 impl Render for Desk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = self.theme;
         let viewport = window.viewport_size();
         let compact_header = viewport.width < px(1020.) || viewport.height < px(705.);
         if self.compact != compact_header
@@ -521,8 +550,8 @@ impl Render for Desk {
             .size_full()
             .overflow_hidden()
             .track_focus(&self.focus)
-            .bg(rgb(CANVAS))
-            .text_color(rgb(INK))
+            .bg(ui.paint(CANVAS))
+            .text_color(ui.paint(INK))
             .text_size(px(14.))
             .font(self.font.clone())
             .capture_any_mouse_down(cx.listener(|view, _, _, _| {

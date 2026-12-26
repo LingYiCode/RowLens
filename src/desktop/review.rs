@@ -3,7 +3,7 @@ use std::{cell::Cell, collections::HashMap, sync::Arc, time::Duration};
 
 use gpui::{
     ClipboardItem, Context, Div, FontWeight, ScrollStrategy, UniformListScrollHandle, Window, div,
-    prelude::*, px, relative, rgb, uniform_list,
+    prelude::*, px, relative, uniform_list,
 };
 use reconcile::{Comparison, Difference, Kind, Row};
 
@@ -17,7 +17,7 @@ const FILTERS: [Option<Kind>; 5] = [
     Some(Kind::Conflict),
 ];
 
-fn palette(kind: Option<Kind>) -> (u32, u32, &'static [u8]) {
+fn palette(kind: Option<Kind>) -> (Tone, Tone, &'static [u8]) {
     match kind {
         Some(Kind::Changed) => (PURPLE, LILAC, i::PENCIL_LINE),
         Some(Kind::Added) => (GREEN, MINT, i::PLUS),
@@ -27,18 +27,21 @@ fn palette(kind: Option<Kind>) -> (u32, u32, &'static [u8]) {
     }
 }
 
-fn badge(kind: Kind) -> Div {
+fn badge(ui: Theme, kind: Kind) -> Div {
     let (fg, bg, glyph) = palette(Some(kind));
     row()
         .flex_none()
         .rounded(px(6.))
-        .bg(rgb(bg))
-        .text_color(rgb(fg))
+        .bg(ui.paint(bg))
+        .text_color(ui.paint(fg))
         .gap(px(4.))
         .px(px(7.))
         .h(px(24.))
-        .child(icon(glyph, 13.).text_color(rgb(fg)))
-        .child(text(kind.label(), 12., fg).font_weight(FontWeight::MEDIUM))
+        .child(ui.icon(glyph, 13.).text_color(ui.paint(fg)))
+        .child(
+            ui.text(kind.label(), 12., fg)
+                .font_weight(FontWeight::MEDIUM),
+        )
 }
 
 fn record_label(row: Option<&Row>) -> String {
@@ -196,7 +199,7 @@ impl Review {
         .map(|r| r.and_then(|r| r.values.get(index)).map(String::as_str))
     }
 
-    fn summary_cell(&self, d: &Difference, label: &str, narrow: bool) -> Div {
+    fn summary_cell(&self, ui: Theme, d: &Difference, label: &str, narrow: bool) -> Div {
         let summary = row().flex_1().gap(px(5.)).overflow_hidden();
         if let Some(&i) = d.changed.first() {
             let value =
@@ -231,26 +234,29 @@ impl Review {
                     .headers
                     .get(i)
                     .map_or(name.as_str(), String::as_str);
-                return summary.child(super::setup::header_label(full, TEXT)).when(
-                    d.changed.len() > 1,
-                    |row| {
+                return summary
+                    .child(super::setup::header_label(ui, full, TEXT))
+                    .when(d.changed.len() > 1, |row| {
                         row.child(
-                            text(format!("等 {} 列", d.changed.len()), 12., MUTED).flex_none(),
+                            ui.text(format!("等 {} 列", d.changed.len()), 12., MUTED)
+                                .flex_none(),
                         )
-                    },
-                );
+                    });
             }
             return summary
-                .child(text(name, 13., MUTED).max_w(relative(0.32)).truncate())
-                .child(text(old, 13., PURPLE).truncate())
-                .child(icon(i::ARROW_RIGHT, 12.).text_color(rgb(MUTED)))
+                .child(ui.text(name, 13., MUTED).max_w(relative(0.32)).truncate())
+                .child(ui.text(old, 13., PURPLE).truncate())
+                .child(ui.icon(i::ARROW_RIGHT, 12.).text_color(ui.paint(MUTED)))
                 .child(
-                    text(new, 13., GREEN)
+                    ui.text(new, 13., GREEN)
                         .font_weight(FontWeight::MEDIUM)
                         .truncate(),
                 )
                 .when(d.changed.len() > 1, |d2| {
-                    d2.child(text(format!("另 {} 列", d.changed.len() - 1), 12., MUTED).flex_none())
+                    d2.child(
+                        ui.text(format!("另 {} 列", d.changed.len() - 1), 12., MUTED)
+                            .flex_none(),
+                    )
                 });
         }
         if matches!(d.kind, Kind::Added | Kind::Removed)
@@ -261,10 +267,13 @@ impl Review {
                 .filter(|s| !s.is_empty())
         {
             return summary
-                .child(text(compact(value, 80), 13., TEXT).truncate())
-                .child(text(format!("·  #{}", number(row.record)), 12., MUTED).flex_none());
+                .child(ui.text(compact(value, 80), 13., TEXT).truncate())
+                .child(
+                    ui.text(format!("·  #{}", number(row.record)), 12., MUTED)
+                        .flex_none(),
+                );
         }
-        summary.child(text(label.to_string(), 13., TEXT).truncate())
+        summary.child(ui.text(label.to_string(), 13., TEXT).truncate())
     }
 
     fn description(&self, d: &Difference) -> String {
@@ -381,6 +390,7 @@ impl Desk {
     }
 
     pub(super) fn results_view(&self, r: &Review, cx: &mut Context<Self>) -> Div {
+        let ui = self.theme;
         let summary = r.comparison.summary;
         let overview = row()
             .gap(px(10.))
@@ -396,11 +406,14 @@ impl Desk {
                     row()
                         .gap(px(8.))
                         .when(index == 1, |d| {
-                            d.child(icon(i::ARROW_RIGHT, 16.).text_color(rgb(MUTED)))
+                            d.child(ui.icon(i::ARROW_RIGHT, 16.).text_color(ui.paint(MUTED)))
                         })
-                        .child(tag(if index == 0 { "A" } else { "B" }, index))
-                        .child(title(s.name(), 15.).truncate())
-                        .child(text(format!("{} 行", number(total)), 13., MUTED).flex_none()),
+                        .child(ui.tag(if index == 0 { "A" } else { "B" }, index))
+                        .child(ui.title(s.name(), 15.).truncate())
+                        .child(
+                            ui.text(format!("{} 行", number(total)), 13., MUTED)
+                                .flex_none(),
+                        ),
                 )
             }))
             .child(div().flex_1())
@@ -408,18 +421,14 @@ impl Desk {
                 row()
                     .flex_none()
                     .gap(px(6.))
-                    .text_color(rgb(GREEN))
-                    .child(icon(i::CHECK_CHECK, 16.).text_color(rgb(GREEN)))
-                    .child(text(
-                        format!("相同 {} 条", number(summary.unchanged)),
-                        13.,
-                        TEXT,
-                    )),
+                    .text_color(ui.paint(GREEN))
+                    .child(ui.icon(i::CHECK_CHECK, 16.).text_color(ui.paint(GREEN)))
+                    .child(ui.text(format!("相同 {} 条", number(summary.unchanged)), 13., TEXT)),
             )
             .when(!self.compact, |d| {
-                d.child(rule().mx(px(3.)))
-                    .child(icon(i::CLOCK3, 15.).text_color(rgb(MUTED)))
-                    .child(text(elapsed(r.took), 13., MUTED).flex_none())
+                d.child(ui.rule().mx(px(3.)))
+                    .child(ui.icon(i::CLOCK3, 15.).text_color(ui.paint(MUTED)))
+                    .child(ui.text(elapsed(r.took), 13., MUTED).flex_none())
             });
         let panel = col()
             .flex_1()
@@ -434,15 +443,15 @@ impl Desk {
                     .items_center()
                     .justify_center()
                     .gap(px(13.))
-                    .child(icon(i::FILE_CHECK2, 48.).text_color(rgb(GREEN)))
-                    .child(title("两份表格完全一致", 22.))
-                    .child(text(
+                    .child(ui.icon(i::FILE_CHECK2, 48.).text_color(ui.paint(GREEN)))
+                    .child(ui.title("两份表格完全一致", 22.))
+                    .child(ui.text(
                         "按所选匹配列核对后，没有发现差异或需确认的记录。",
                         14.,
                         MUTED,
                     ))
                     .child(
-                        button("new-check")
+                        ui.button("new-check")
                             .mt(px(10.))
                             .child("新建对账")
                             .on_click(cx.listener(|view, _, _, cx| view.reset(cx))),
@@ -457,33 +466,43 @@ impl Desk {
                 let label = kind.map_or("全部差异", Kind::label);
                 let count = number(summary.count(kind));
                 let active = kind == r.kind;
-                clickable(("filter", index))
+                row()
+                    .id(("filter", index))
+                    .cursor_pointer()
+                    .tab_index(0)
+                    .focus_visible(|s| {
+                        s.shadow(ui.focus_ring(if active { ON_GREEN } else { GREEN }))
+                    })
                     .h(px(37.))
                     .gap(px(7.))
                     .px(px(if self.compact { 8. } else { 12. }))
                     .border_1()
                     .rounded(px(8.))
-                    .text_color(rgb(if active { PAPER } else { fg }))
-                    .border_color(rgb(if active { INK } else { LINE }))
-                    .bg(rgb(if active { INK } else { PAPER }))
+                    .text_color(ui.paint(if active { ON_GREEN } else { fg }))
+                    .border_color(ui.paint(if active { ACTIVE_TAB } else { LINE }))
+                    .bg(ui.paint(if active { ACTIVE_TAB } else { PAPER }))
                     .hover(move |s| {
-                        s.bg(rgb(if active { INK } else { bg }))
-                            .border_color(rgb(fg))
+                        s.bg(ui.paint(if active { ACTIVE_TAB } else { bg }))
+                            .border_color(ui.paint(fg))
                     })
-                    .child(icon(glyph, 15.).text_color(rgb(if active { PAPER } else { fg })))
+                    .child(ui.icon(glyph, 15.).text_color(ui.paint(if active {
+                        ON_GREEN
+                    } else {
+                        fg
+                    })))
                     .child(
-                        text(label, 13., if active { PAPER } else { TEXT })
+                        ui.text(label, 13., if active { ON_GREEN } else { TEXT })
                             .font_weight(FontWeight::MEDIUM)
                             .flex_none(),
                     )
                     .child(
-                        text(count.clone(), 13., if active { PAPER } else { fg })
+                        ui.text(count.clone(), 13., if active { ON_GREEN } else { fg })
                             .truncate()
-                            .bg(rgb(if active { 0x36514b } else { bg }))
+                            .bg(ui.paint(if active { ACTIVE_BADGE } else { bg }))
                             .rounded(px(5.))
                             .px(px(6.)),
                     )
-                    .tooltip(tip(format!("{label} {count}   ·   {}", index + 1)))
+                    .tooltip(ui.tip(format!("{label} {count}   ·   {}", index + 1)))
                     .on_click(cx.listener(move |app, _, w, cx| {
                         app.focus.focus(w, cx);
                         app.filter(kind, cx);
@@ -491,17 +510,17 @@ impl Desk {
             }))
             .child(div().flex_1())
             .when(!self.compact, |tabs| {
-                tabs.child(icon(i::KEY_ROUND, 15.).text_color(rgb(MUTED)))
+                tabs.child(ui.icon(i::KEY_ROUND, 15.).text_color(ui.paint(MUTED)))
                     .child(
-                        text(self.key_description(), 13., TEXT)
+                        ui.text(self.key_description(), 13., TEXT)
                             .truncate()
                             .max_w(px(260.)),
                     )
             })
             .when(r.lookup.is_none(), |d| {
                 d.child(
-                    button("search-key")
-                        .child(icon(i::SEARCH, 15.))
+                    ui.button("search-key")
+                        .child(ui.icon(i::SEARCH, 15.))
                         .child("查找")
                         .on_click(cx.listener(|app, _, w, cx| app.open_lookup(Mode::Key, w, cx))),
                 )
@@ -522,6 +541,7 @@ impl Desk {
     }
 
     fn record_list(&self, r: &Review, cx: &mut Context<Self>) -> Div {
+        let ui = self.theme;
         let first = if r.rows.is_empty() { 0 } else { r.offset + 1 };
         let end = r.offset + r.rows.len() as u64;
         let total = r.comparison.summary.count(r.kind);
@@ -530,29 +550,29 @@ impl Desk {
         col()
             .h_full()
             .flex_1()
-            .bg(rgb(PAPER))
+            .bg(ui.paint(PAPER))
             .rounded(px(12.))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(ui.paint(LINE))
             .overflow_hidden()
             .child(
                 row()
                     .flex_none()
                     .h(px(41.))
-                    .bg(rgb(0xedf2ef))
+                    .bg(ui.paint(HEADER))
+                    .rounded_t(px(11.))
                     .gap(px(9.))
                     .px(px(16.))
-                    .child(text("匹配键", 13., TEXT).flex_1())
-                    .child(text("类型", 13., TEXT).w(px(76.)))
-                    .child(text("差异摘要", 13., TEXT).flex_1()),
+                    .child(ui.text("匹配键", 13., TEXT).flex_1())
+                    .child(ui.text("类型", 13., TEXT).w(px(76.)))
+                    .child(ui.text("差异摘要", 13., TEXT).flex_1()),
             )
             .when(r.rows.is_empty(), |d| {
-                d.child(
-                    row()
-                        .flex_1()
-                        .justify_center()
-                        .child(text("该分类没有记录", 14., MUTED)),
-                )
+                d.child(row().flex_1().justify_center().child(ui.text(
+                    "该分类没有记录",
+                    14.,
+                    MUTED,
+                )))
             })
             .when(!r.rows.is_empty(), |d| {
                 d.child(
@@ -565,7 +585,7 @@ impl Desk {
                         }),
                     )
                     .track_scroll(&r.scroll)
-                    .with_decoration(super::scroll::Scrollbar::new(&r.scroll, cx))
+                    .with_decoration(super::scroll::Scrollbar::new(ui, &r.scroll, cx))
                     .flex_1()
                     .min_h_0()
                     .w_full(),
@@ -578,9 +598,9 @@ impl Desk {
                     .px(px(10.))
                     .gap(px(3.))
                     .border_t_1()
-                    .border_color(rgb(LINE))
+                    .border_color(ui.paint(LINE))
                     .child(
-                        text(
+                        ui.text(
                             format!(
                                 "列表  {} / {} 条",
                                 number(if total == 0 { 0 } else { r.position() + 1 }),
@@ -593,26 +613,26 @@ impl Desk {
                         .ml(px(6.))
                         .truncate()
                         .flex_1()
-                        .tooltip(tip(format!(
+                        .tooltip(ui.tip(format!(
                             "当前分类的列表序号，本页第 {}–{} 条",
                             number(first),
                             number(end)
                         ))),
                     )
                     .when(total > 0 && r.lookup != Some(Mode::Ordinal), |d| {
-                        d.child(ghost("jump").child("跳转").on_click(
+                        d.child(ui.ghost("jump").child("跳转").on_click(
                             cx.listener(|app, _, w, cx| app.open_lookup(Mode::Ordinal, w, cx)),
                         ))
                     })
                     .child(
-                        symbol("first", i::CHEVRONS_LEFT, "回到首页")
+                        ui.symbol("first", i::CHEVRONS_LEFT, "回到首页")
                             .opacity(if prev { 1. } else { 0.3 })
                             .when(prev, |b| {
                                 b.on_click(cx.listener(|app, _, _, cx| app.fetch(0, false, cx)))
                             }),
                     )
                     .child(
-                        symbol("previous", i::CHEVRON_LEFT, "上一页   Page Up")
+                        ui.symbol("previous", i::CHEVRON_LEFT, "上一页   Page Up")
                             .opacity(if prev { 1. } else { 0.3 })
                             .when(prev, |b| {
                                 b.on_click(
@@ -621,7 +641,7 @@ impl Desk {
                             }),
                     )
                     .child(
-                        symbol("next", i::CHEVRON_RIGHT, "下一页   Page Down")
+                        ui.symbol("next", i::CHEVRON_RIGHT, "下一页   Page Down")
                             .opacity(if next { 1. } else { 0.3 })
                             .when(next, |b| {
                                 b.on_click(
@@ -633,6 +653,7 @@ impl Desk {
     }
 
     fn record_item(&self, r: &Review, index: usize, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let ui = self.theme;
         let d = &r.rows[index];
         let selected = index == r.selected;
         let key = r.record_key(d, true);
@@ -646,14 +667,14 @@ impl Desk {
             .cursor_pointer()
             .h(px(if self.compact { 37. } else { 42. }))
             .border_b_1()
-            .border_color(rgb(FAINT))
-            .bg(rgb(if selected { 0xe9f6f0 } else { PAPER }))
-            .when(!selected, |d| d.hover(|s| s.bg(rgb(CANVAS))))
+            .border_color(ui.paint(FAINT))
+            .bg(ui.paint(if selected { SELECTED } else { PAPER }))
+            .when(!selected, |d| d.hover(|s| s.bg(ui.paint(CANVAS))))
             .child(
                 div()
                     .w(px(3.))
                     .h_full()
-                    .when(selected, |d| d.bg(rgb(GREEN))),
+                    .when(selected, |d| d.bg(ui.paint(GREEN))),
             )
             .child(
                 row()
@@ -662,7 +683,7 @@ impl Desk {
                     .pl(px(13.))
                     .pr(px(16.))
                     .child(
-                        text(key.clone(), 14., if selected { GREEN } else { INK })
+                        ui.text(key.clone(), 14., if selected { GREEN } else { INK })
                             .truncate()
                             .flex_1()
                             .font_weight(if selected {
@@ -671,10 +692,10 @@ impl Desk {
                                 FontWeight::MEDIUM
                             }),
                     )
-                    .child(row().w(px(76.)).child(badge(d.kind)))
-                    .child(r.summary_cell(d, &summary, self.compact)),
+                    .child(row().w(px(76.)).child(badge(ui, d.kind)))
+                    .child(r.summary_cell(ui, d, &summary, self.compact)),
             )
-            .tooltip(tip(format!("{key}   ·   {summary}")))
+            .tooltip(ui.tip(format!("{key}   ·   {summary}")))
             .on_click(cx.listener(move |view, _, w, cx| {
                 view.cancel_navigation();
                 if let Some(r) = &mut view.review
@@ -688,14 +709,15 @@ impl Desk {
     }
 
     fn inspector(&self, r: &Review, cx: &mut Context<Self>) -> Div {
+        let ui = self.theme;
         let base = col()
             .h_full()
             .w(relative(if self.compact { 0.49 } else { 0.46 }))
             .flex_none()
-            .bg(rgb(PAPER))
+            .bg(ui.paint(PAPER))
             .rounded(px(12.))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(ui.paint(LINE))
             .overflow_hidden();
         let Some(change) = r.current() else {
             return base
@@ -705,8 +727,8 @@ impl Desk {
                         .justify_center()
                         .items_center()
                         .gap(px(12.))
-                        .child(icon(i::LIST_CHECKS, 30.).text_color(rgb(MUTED)))
-                        .child(text("该分类没有可查看的记录", 14., MUTED)),
+                        .child(ui.icon(i::LIST_CHECKS, 30.).text_color(ui.paint(MUTED)))
+                        .child(ui.text("该分类没有可查看的记录", 14., MUTED)),
                 )
                 .child(self.field_tools(r, cx));
         };
@@ -721,30 +743,30 @@ impl Desk {
                 .child(
                     row()
                         .gap(px(8.))
-                        .child(title(r.record_key(change, true), 17.).truncate())
+                        .child(ui.title(r.record_key(change, true), 17.).truncate())
                         .child(
-                            symbol("copy-key", i::COPY, "复制匹配键")
+                            ui.symbol("copy-key", i::COPY, "复制匹配键")
                                 .on_click(cx.listener(|app, _, _, cx| app.copy_key(cx))),
                         )
                         .child(div().flex_1())
-                        .child(badge(change.kind)),
+                        .child(badge(ui, change.kind)),
                 )
                 .when(change.kind == Kind::Changed, |d| {
                     d.child(
                         row()
                             .justify_between()
-                            .child(text(
+                            .child(ui.text(
                                 format!("{} 个字段有变化", change.changed.len()),
                                 13.,
                                 MUTED,
                             ))
                             .child(
-                                clickable("only-changed")
+                                ui.clickable("only-changed")
                                     .gap(px(6.))
                                     .rounded(px(4.))
                                     .px(px(3.))
-                                    .child(check(only))
-                                    .child(text("只看变化", 13., TEXT))
+                                    .child(ui.check(only))
+                                    .child(ui.text("只看变化", 13., TEXT))
                                     .on_click(cx.listener(|app, _, _, cx| {
                                         if let Some(r) = &mut app.review {
                                             r.fields.toggle_changed(
@@ -761,11 +783,11 @@ impl Desk {
                     d.child(
                         row()
                             .gap(px(6.))
-                            .bg(rgb(SAND))
+                            .bg(ui.paint(SAND))
                             .p(px(8.))
                             .rounded(px(7.))
-                            .child(icon(i::CIRCLE_ALERT, 16.).text_color(rgb(AMBER)))
-                            .child(text(compact(&change.issue, 128), 13., AMBER)),
+                            .child(ui.icon(i::CIRCLE_ALERT, 16.).text_color(ui.paint(AMBER)))
+                            .child(ui.text(compact(&change.issue, 128), 13., AMBER)),
                     )
                 }),
         )
@@ -773,12 +795,12 @@ impl Desk {
             row()
                 .flex_none()
                 .h(px(38.))
-                .bg(rgb(0xedf2ef))
+                .bg(ui.paint(HEADER))
                 .px(px(14.))
                 .gap(px(6.))
-                .child(text("字段", 13., TEXT).w(relative(0.24)))
+                .child(ui.text("字段", 13., TEXT).w(relative(0.24)))
                 .child(
-                    text(
+                    ui.text(
                         format!("A   {}", record_label(change.left.as_ref())),
                         13.,
                         PURPLE,
@@ -787,7 +809,7 @@ impl Desk {
                     .truncate(),
                 )
                 .child(
-                    text(
+                    ui.text(
                         format!("B   {}", record_label(change.right.as_ref())),
                         13.,
                         GREEN,
@@ -821,26 +843,32 @@ impl Desk {
                     }),
                 )
                 .track_scroll(&r.fields.scroll)
-                .with_decoration(super::scroll::Scrollbar::new(&r.fields.scroll, cx))
+                .with_decoration(super::scroll::Scrollbar::new(ui, &r.fields.scroll, cx))
                 .flex_1()
                 .min_h_0()
                 .w_full(),
             )
         })
         .when(count == 0 || self.field_query.error.is_some(), |panel| {
-            panel.child(col().flex_1().items_center().justify_center().child(text(
-                self.field_query.error.unwrap_or(if only {
-                    "变化字段中没有匹配项"
-                } else {
-                    "没有匹配的字段名"
-                }),
-                13.,
-                if self.field_query.error.is_some() {
-                    RED
-                } else {
-                    MUTED
-                },
-            )))
+            panel.child(
+                col()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .child(ui.text(
+                        self.field_query.error.unwrap_or(if only {
+                            "变化字段中没有匹配项"
+                        } else {
+                            "没有匹配的字段名"
+                        }),
+                        13.,
+                        if self.field_query.error.is_some() {
+                            RED
+                        } else {
+                            MUTED
+                        },
+                    )),
+            )
         })
         .child(self.field_tools(r, cx))
     }
@@ -852,6 +880,7 @@ impl Desk {
         changed: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
+        let ui = self.theme;
         let values = r.field_values(index);
         row()
             .id(("field", index))
@@ -861,18 +890,18 @@ impl Desk {
             .px(px(14.))
             .h(px(if self.compact { 39. } else { 47. }))
             .border_b_1()
-            .border_color(rgb(FAINT))
-            .hover(|s| s.bg(rgb(CANVAS)))
+            .border_color(ui.paint(FAINT))
+            .hover(|s| s.bg(ui.paint(CANVAS)))
             .child(
                 row()
                     .gap(px(4.))
                     .w(relative(0.24))
                     .child(
-                        text(r.field_name(index), 13., if changed { INK } else { MUTED })
+                        ui.text(r.field_name(index), 13., if changed { INK } else { MUTED })
                             .truncate(),
                     )
                     .when(r.is_key.get(index).copied().unwrap_or(false), |d| {
-                        d.child(icon(i::KEY_ROUND, 12.).text_color(rgb(MUTED)))
+                        d.child(ui.icon(i::KEY_ROUND, 12.).text_color(ui.paint(MUTED)))
                     }),
             )
             .children(values.into_iter().enumerate().map(|(side, value)| {
@@ -896,10 +925,10 @@ impl Desk {
                 row()
                     .flex_1()
                     .when(changed, |cell| {
-                        cell.bg(rgb(bg)).rounded(px(5.)).px(px(7.)).py(px(4.))
+                        cell.bg(ui.paint(bg)).rounded(px(5.)).px(px(7.)).py(px(4.))
                     })
                     .child(
-                        text(label, 14., color)
+                        ui.text(label, 14., color)
                             .truncate()
                             .when(changed, |t| t.font_weight(FontWeight::MEDIUM)),
                     )

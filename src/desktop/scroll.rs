@@ -5,10 +5,12 @@ use std::ops::Range;
 use gpui::{
     AnyElement, App, Bounds, Context, MouseButton, MouseMoveEvent, Pixels, Point, ScrollHandle,
     UniformListDecoration, UniformListScrollHandle, WeakEntity, Window, div, point, prelude::*, px,
-    rgb,
 };
 
-use super::Desk;
+use super::{
+    Desk,
+    theme::{CONTROL, MUTED, Theme},
+};
 
 pub(super) struct ScrollDrag {
     scroll: ScrollHandle,
@@ -42,13 +44,15 @@ impl Desk {
 }
 
 pub(super) struct Scrollbar {
+    theme: Theme,
     view: WeakEntity<Desk>,
     scroll: ScrollHandle,
 }
 
 impl Scrollbar {
-    pub(super) fn new(handle: &UniformListScrollHandle, cx: &Context<Desk>) -> Self {
+    pub(super) fn new(theme: Theme, handle: &UniformListScrollHandle, cx: &Context<Desk>) -> Self {
         Self {
+            theme,
             view: cx.weak_entity(),
             scroll: handle.0.borrow().base_handle.clone(),
         }
@@ -120,8 +124,8 @@ impl UniformListDecoration for Scrollbar {
                             .w(px(5.))
                             .h(px(length))
                             .rounded_full()
-                            .bg(rgb(0xc5d2cc))
-                            .hover(|d| d.bg(rgb(0x7d978f))),
+                            .bg(self.theme.paint(CONTROL))
+                            .hover(|d| d.bg(self.theme.paint(MUTED))),
                     ),
             )
             .into_any_element()
