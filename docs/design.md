@@ -1,6 +1,6 @@
 # 从导入到复核
 
-下图均来自内置订单示例。点击「载入示例」后，可以用同一组数据试选匹配键、查找订单、导出报告。macOS 请用 `⌘` 替代文中的 `Ctrl`。
+点击「载入示例」后，可以用同一组订单试选匹配键、查找记录、导出报告。末尾的宽表示例另用 500 列合成数据演示。macOS 请用 `⌘` 替代文中的 `Ctrl`。
 
 ## 选表
 
@@ -22,17 +22,31 @@
 
 ![对账差异和两侧字段](images/review.png)
 
-在「新增」中按 `Ctrl+F`，输入 `SO-240129` 定位该订单的两条明细。按 `Ctrl+G` 可跳到当前分类的指定序号。点击「调整对账」返回选列，点击「新建」清空工作区。
+### 查找重复订单
 
-![在新增分类中按匹配键查找](images/find.png)
+在「全部差异」中按 `Ctrl+F`，输入 `SO-240112` 并按回车。用 `Enter` 或 `Shift+Enter` 在三个命中项之间循环。第 3 条命中是新表源记录 `#10`，在完整列表中排第 6。切到「待确认」再返回「全部差异」，选中的仍是新表这条记录。
+
+![查找重复订单，右侧显示新表源记录 10](images/find.png)
+
+按 `Esc` 关闭查找。要跳到当前分类的指定序号，按 `Ctrl+G`。点击「调整对账」返回选列，点击「新建」清空工作区。
+
+### 连续核对同一列
+
+在右侧底部点击「筛选字段」或按 `Ctrl+Shift+F`，输入「单价」。按 `↑ ↓` 切换订单，按回车把焦点移回列表并保留筛选。若同时开启「只看变化」，单价未变的记录不会显示这一列。按 `Esc` 退出字段筛选，回到刚才查看的字段附近。
 
 ## 导出后复核
 
-若已筛选分类，导出前可取消勾选「仅导出当前分类」。保留完整差异请选择 CSV。离线 HTML 最多内嵌 5,000 条差异、16 MiB 数据。按 `/` 聚焦搜索框以检索内嵌数据，窄屏下点选记录展开详情。
+若已筛选分类，导出前可取消勾选「仅导出当前分类」。保留完整差异请选择 CSV。离线 HTML 最多内嵌 5,000 条差异、16 MiB 数据。按 `/` 可全文检索报告内的主键、字段值和记录号。多个词用空格分隔，记录需同时包含这些词。按回车查找下一条，按 `Shift+Enter` 回到上一条，按 `Esc` 清空搜索。
 
 ![在浏览器中离线复核导出的差异](images/report.png)
 
+下图在 500 列的订单中搜索「杭州」，再按 `Ctrl+Shift+F` 输入「结算金额 450」。右侧只显示这一列，左侧全文搜索仍包含隐藏的城市列。清除字段筛选后，报告会回到包含第 450 列的字段页。手机上点一条记录展开[窄屏详情](images/fields-mobile.png)，用上方箭头切换记录。
+
+![用一列结算金额核对 103 条记录](images/fields.png)
+
 ## 图标与界面取舍
+
+**复核位置。** CSVLens 用户希望[从当前位置查找](https://github.com/YS-L/csvlens/issues/173)、[清除筛选后保留选中行](https://github.com/YS-L/csvlens/issues/170)，也有人提出[只查当前记录](https://github.com/YS-L/csvlens/issues/145)。Rainbow CSV 用户遇到过[展开长表头后跳回顶部](https://github.com/mechatroner/vscode_rainbow_csv/issues/260)。行鉴分别保留来源记录和字段位置，让全文搜索与字段名筛选独立工作。
 
 **真实使用问题。** 其他桌面应用的用户曾报告[同形图标容易误点](https://github.com/openai/codex/issues/32096)、[深色底辨识困难](https://github.com/super-productivity/super-productivity/issues/6600)和[高分屏图标模糊](https://github.com/anefzaoui/misterdownloadmanager/issues/3521)。行鉴用双栏账行和跨栏的白勾表达对账，把放大镜留给查找。桌面与报告共用[同一份图稿](../assets/desktop/rowlens.svg)，按[系统图标尺寸](https://learn.microsoft.com/en-us/windows/apps/design/style/iconography/app-icon-construction)单独调整小尺寸的间距和笔画。
 
