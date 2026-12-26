@@ -226,6 +226,9 @@ impl Desk {
             ("粘贴文件或路径", format!("{cmd} + V")),
             ("打开订单示例", format!("{cmd} + Shift + O")),
             ("上下移动或勾选匹配列", "↑  ↓     Space".to_owned()),
+            ("搜索列名，回车勾选", format!("{cmd} + F")),
+            ("切换匹配顺序面板", "F6".to_owned()),
+            ("调整顺序或移除选中列", "Shift + ↑ ↓   /   Del".to_owned()),
             ("开始对账", format!("{cmd} + Enter")),
             ("查找匹配键或按序号跳转", format!("{cmd} + F / G")),
             ("切换差异分类", "1  –  5".to_owned()),
@@ -240,7 +243,7 @@ impl Desk {
             .gap(px(3.))
             .children(entries.into_iter().map(|(name, key)| {
                 row()
-                    .h(px(30.))
+                    .h(px(if self.compact { 23. } else { 27. }))
                     .flex_none()
                     .justify_between()
                     .child(text(name, 14., TEXT))

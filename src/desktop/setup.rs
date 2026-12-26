@@ -9,6 +9,8 @@ use super::{
     Desk,
     dialogs::Dialog,
     icons as i,
+    key_model::{ColumnFilter, SAMPLES, SampleCheck, SampleKeys},
+    lookup::Query,
     style::*,
     work::{Output, TaskType},
 };
@@ -16,9 +18,36 @@ use crate::sample;
 
 const LABELS: [&str; 2] = ["原表", "新表"];
 
+// Keep the identifying suffix visible when long names share a prefix.
+// Let GPUI fit the leading text to the actual font and available width.
+pub(super) fn header_label(name: &str, color: u32) -> Div {
+    let cut = if name.chars().nth(7).is_some() {
+        let tail = if name.ends_with(|ch: char| ch.is_ascii()) {
+            4
+        } else {
+            2
+        };
+        name.char_indices()
+            .rev()
+            .nth(tail - 1)
+            .map_or(name.len(), |(i, _)| i)
+    } else {
+        name.len()
+    };
+    let (head, end) = name.split_at(cut);
+    row()
+        .overflow_hidden()
+        .font_weight(FontWeight::MEDIUM)
+        .child(text(compact(head, 100), 14., color).truncate())
+        .when(!end.is_empty(), |r| {
+            r.child(text(compact(end, 4), 14., color).flex_none())
+        })
+}
+
 pub(super) struct Source {
     pub(super) input: Input,
     preview: Result<Preview, String>,
+    samples: SampleKeys,
     // Resolve matching column names once, even when the two input orders differ.
     positions: HashMap<String, usize>,
 }
@@ -26,15 +55,17 @@ pub(super) struct Source {
 impl Source {
     fn open(input: Input) -> Self {
         let mut preview = if input.path.is_file() {
-            reconcile::preview(&input, 8).map_err(|e| e.to_string())
+            reconcile::preview(&input, SAMPLES).map_err(|e| e.to_string())
         } else {
             Err("请提供可读取的普通文件，不能使用目录或设备。".to_string())
         };
         let mut positions = HashMap::new();
+        let mut samples = SampleKeys::default();
         if let Ok(data) = &mut preview {
             for (i, name) in data.headers.iter().enumerate() {
                 positions.insert(name.clone(), i);
             }
+            samples = SampleKeys::new(&data.rows, data.headers.len());
             // The engine still compares the original bytes, including controls.
             for record in &mut data.rows {
                 for cell in &mut record.values {
@@ -46,6 +77,7 @@ impl Source {
             input,
             preview,
             positions,
+            samples,
         }
     }
 
@@ -56,6 +88,20 @@ impl Source {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned()
+    }
+
+    fn check(&self, headers: &[String], selection: &[usize]) -> SampleCheck {
+        self.samples.check(
+            selection
+                .iter()
+                .filter_map(|&index| self.positions.get(&headers[index]).copied()),
+        )
+    }
+
+    pub(super) fn blank(&self, name: &str, index: usize) -> bool {
+        self.positions
+            .get(name)
+            .is_some_and(|&col| self.samples.blank(col, index))
     }
 
     fn sample_value(&self, name: &str, index: usize) -> Option<&str> {
@@ -224,10 +270,15 @@ impl Desk {
         let error = sources
             .iter()
             .find_map(|(_, s)| s.preview.as_ref().err().cloned());
+        // Selecting the second file must not discard keys chosen on the first.
+        let mut names = if sources.len() == 1 {
+            self.key_names()
+        } else {
+            Vec::new()
+        };
         for (side, source) in sources {
             self.sources[side] = Some(source)
         }
-        self.keys.clear();
         self.reset_preview();
         if let Some(dir) = self.sample.as_ref() {
             let original = self
@@ -240,13 +291,10 @@ impl Desk {
                 self.sample = None;
             }
             if original == 2 {
-                let headings = self.headers();
-                self.keys = sample::KEYS
-                    .iter()
-                    .filter_map(|key| headings.iter().position(|h| h == key))
-                    .collect();
+                names = sample::KEYS.iter().map(|key| key.to_string()).collect();
             }
         }
+        self.restore_keys(&names);
         if let Some(problem) = error {
             self.error(problem, cx);
         } else if auto {
@@ -254,7 +302,11 @@ impl Desk {
         }
     }
 
-    fn headers(&self) -> &[String] {
+    pub(super) fn has_input_error(&self) -> bool {
+        self.header_error.is_some() || self.sources.iter().flatten().any(|s| s.preview.is_err())
+    }
+
+    pub(super) fn headers(&self) -> &[String] {
         self.sources
             .iter()
             .flatten()
@@ -264,7 +316,12 @@ impl Desk {
 
     pub(super) fn reset_preview(&mut self) {
         self.preview_index = 0;
-        self.preview_cursor = 0;
+        let width = self.headers().len();
+        self.order.reset(width);
+        self.order_scroll = UniformListScrollHandle::default();
+        self.checks = Default::default();
+        self.columns = ColumnFilter::new(width);
+        self.column_query = Query::new(self.column_query.focus.clone());
         self.preview_scroll = UniformListScrollHandle::default();
         self.header_error = match &self.sources {
             [Some(a), Some(b)] => mismatch(a, b),
@@ -274,7 +331,8 @@ impl Desk {
 
     pub(super) fn key_names(&self) -> Vec<String> {
         let headers = self.headers();
-        self.keys
+        self.order
+            .indices()
             .iter()
             .filter_map(|&i| headers.get(i))
             .cloned()
@@ -284,27 +342,25 @@ impl Desk {
     pub(super) fn key_description(&self) -> String {
         let headers = self.headers();
         let mut names = self
-            .keys
+            .order
+            .indices()
             .iter()
-            .take(3)
+            .take(5)
             .filter_map(|&i| headers.get(i))
             .map(|s| compact(s, 32))
             .collect::<Vec<_>>()
             .join("  +  ");
-        if self.keys.len() > 3 {
-            names.push_str(&format!(" 等 {} 列", self.keys.len()));
+        if self.order.indices().len() > 5 {
+            names.push_str(&format!(" 等 {} 列", self.order.indices().len()));
         }
         names
     }
 
     pub(super) fn ready_to_compare(&self) -> bool {
         self.job.is_none()
-            && !self.keys.is_empty()
-            && self.header_error.is_none()
-            && self
-                .sources
-                .iter()
-                .all(|s| s.as_ref().is_some_and(|x| x.preview.is_ok()))
+            && !self.order.indices().is_empty()
+            && !self.has_input_error()
+            && self.sources.iter().all(Option::is_some)
     }
 
     fn swap(&mut self, cx: &mut Context<Self>) {
@@ -314,25 +370,74 @@ impl Desk {
         let names = self.key_names();
         self.sources.swap(0, 1);
         self.reset_preview();
-        if let Some(src) = self.sources.iter().flatten().find(|s| s.preview.is_ok()) {
-            self.keys = names
-                .iter()
-                .filter_map(|h| src.positions.get(h).copied())
-                .collect();
-        }
+        self.restore_keys(&names);
         cx.notify();
     }
 
-    fn toggle(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn restore_keys(&mut self, names: &[String]) {
+        if let Some(src) = self.sources.iter().flatten().find(|s| s.preview.is_ok()) {
+            for &index in names.iter().filter_map(|name| src.positions.get(name)) {
+                self.order.toggle(index);
+            }
+        }
+        self.update_checks();
+    }
+
+    pub(super) fn update_checks(&mut self) {
+        let headers = self.headers();
+        self.checks = std::array::from_fn(|side| {
+            self.sources[side]
+                .as_ref()
+                .filter(|_| self.header_error.is_none())
+                .map_or_else(SampleCheck::default, |src| {
+                    src.check(headers, self.order.indices())
+                })
+        });
+    }
+
+    pub(super) fn sync_columns(&mut self) {
+        let headers = self
+            .sources
+            .iter()
+            .flatten()
+            .find_map(|s| s.preview.as_ref().ok())
+            .map_or(&[][..], |p| p.headers.as_slice());
+        if self.columns.update(headers, &self.column_query.value) {
+            self.preview_scroll = UniformListScrollHandle::default();
+            self.scroll_preview();
+        }
+    }
+
+    pub(super) fn clear_filter(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.column_query = Query::new(self.column_query.focus.clone());
+        self.column_query.focus.focus(w, cx);
+        w.notify_text_input_changed(&self.column_query.focus);
+        self.sync_columns();
+        cx.notify();
+    }
+
+    fn scroll_preview(&self) {
+        if self.columns.current().is_some() {
+            self.preview_scroll
+                .scroll_to_item(self.columns.cursor, ScrollStrategy::Nearest);
+        }
+    }
+
+    pub(super) fn reveal_column(&mut self, index: usize) {
+        if let Ok(visible) = self.columns.visible.binary_search(&index) {
+            self.columns.cursor = visible;
+            self.scroll_preview();
+        }
+    }
+
+    pub(super) fn toggle(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.headers().len() || self.job.is_some() {
             return;
         }
-        self.preview_cursor = index;
-        if let Some(old) = self.keys.iter().position(|&v| v == index) {
-            self.keys.remove(old);
-        } else {
-            self.keys.push(index);
-        }
+        self.reveal_column(index);
+        self.order.toggle(index);
+        self.scroll_order();
+        self.update_checks();
         cx.notify();
     }
 
@@ -345,8 +450,80 @@ impl Desk {
         cx: &mut Context<Self>,
     ) {
         let side = usize::from(self.sources[0].is_some() && self.sources[1].is_none());
-        let count = self.headers().len();
+        let editing = self.column_query.focus.is_focused(w);
+        let reordering = self.order_focus.is_focused(w);
+        if editing && self.column_query.marked.is_some() {
+            return;
+        }
+        self.sync_columns();
+        let current = self.columns.current();
+        let order_index = if reordering {
+            Some(self.order.cursor)
+        } else {
+            current
+                .and_then(|index| self.order.rank(index))
+                .map(|n| n - 1)
+        };
         match key {
+            "f" if cmd && !self.headers().is_empty() => {
+                self.column_query.focus.focus(w, cx);
+                return self.edit_query_key("a", true, false, w, cx);
+            }
+            "f6" if !self.order.indices().is_empty() => {
+                if reordering {
+                    self.focus.focus(w, cx);
+                } else {
+                    self.order_focus.focus(w, cx);
+                    self.scroll_order();
+                }
+            }
+            "escape"
+                if editing
+                    && (!self.column_query.value.is_empty()
+                        || self.column_query.error.is_some()) =>
+            {
+                self.clear_filter(w, cx)
+            }
+            "escape" if editing || reordering => self.focus.focus(w, cx),
+            "enter" if cmd => self.compare(cx),
+            "enter" if editing => {
+                if let Some(index) = current
+                    && self.column_query.error.is_none()
+                {
+                    self.toggle(index, cx);
+                }
+            }
+            "up" | "down" if shift => {
+                if let Some(position) = order_index {
+                    self.move_key(position, key == "down", cx);
+                }
+            }
+            "up" | "down" if reordering => {
+                self.order.cursor = if key == "down" {
+                    (self.order.cursor + 1).min(self.order.indices().len().saturating_sub(1))
+                } else {
+                    self.order.cursor.saturating_sub(1)
+                };
+                self.scroll_order();
+            }
+            "up" | "down" if current.is_some() => {
+                if !editing {
+                    self.focus.focus(w, cx);
+                }
+                self.columns.cursor = if key == "down" {
+                    (self.columns.cursor + 1).min(self.columns.visible.len() - 1)
+                } else {
+                    self.columns.cursor.saturating_sub(1)
+                };
+                self.scroll_preview();
+            }
+            "backspace" | "delete" if reordering => self.remove_key(self.order.cursor, w, cx),
+            "space" if self.focus.is_focused(w) => {
+                if let Some(index) = current {
+                    self.toggle(index, cx);
+                }
+            }
+            _ if editing => return self.edit_query_key(key, cmd, shift, w, cx),
             "o" if cmd && shift => self.open_sample(false, cx),
             "o" if cmd => self.browse(side, true, w, cx),
             "1" | "2" if cmd => self.browse(usize::from(key == "2"), false, w, cx),
@@ -370,21 +547,11 @@ impl Desk {
                     self.place_files(side, files, cx);
                 }
             }
-            "up" | "down" if count > 0 => {
-                self.focus.focus(w, cx);
-                self.preview_cursor = if key == "down" {
-                    (self.preview_cursor + 1).min(count - 1)
-                } else {
-                    self.preview_cursor.saturating_sub(1)
-                };
-                self.preview_scroll
-                    .scroll_to_item(self.preview_cursor, ScrollStrategy::Nearest);
-                cx.notify();
-            }
-            "space" if self.focus.is_focused(w) => self.toggle(self.preview_cursor, cx),
-            "enter" if cmd => self.compare(cx),
-            _ => (),
+            _ => return,
         }
+        w.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
     }
 }
 
@@ -396,7 +563,7 @@ impl Desk {
             .w_full()
             .flex_1()
             .items_center()
-            .px(px(32.))
+            .px(px(if dense { 18. } else { 32. }))
             .py(px(if dense { 14. } else { 24. }));
         if is_empty {
             return content
@@ -408,7 +575,7 @@ impl Desk {
         content.child(
             col()
                 .w_full()
-                .max_w(px(1060.))
+                .max_w(px(1160.))
                 .flex_1()
                 .gap(px(if dense { 10. } else { 18. }))
                 .child(
@@ -427,26 +594,7 @@ impl Desk {
                     row()
                         .flex_none()
                         .gap(px(9.))
-                        .text_color(rgb(GREEN))
-                        .child(icon(i::KEY_ROUND, 17.).text_color(rgb(GREEN)))
-                        .when(self.keys.is_empty(), |line| {
-                            line.child(text("至少选择一列作为匹配键", 13., MUTED))
-                        })
-                        .when(!self.keys.is_empty(), |line| {
-                            line.child(
-                                title(format!("已选 {} 列", self.keys.len()), 14.).flex_none(),
-                            )
-                            .child(text(self.key_description(), 14., GREEN).truncate())
-                            .child(
-                                ghost("clear").child("清空").on_click(cx.listener(
-                                    |app, _, _, cx| {
-                                        app.keys.clear();
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                        })
-                        .child(div().flex_1())
+                        .child(self.sample_status(cx))
                         .child(
                             ghost("restart")
                                 .child(icon(i::ROTATE_CCW, 15.))
@@ -554,7 +702,7 @@ impl Desk {
                 if pending {
                     "正在读取表头和样本…"
                 } else {
-                    "文件仅在本机处理，不修改原文件"
+                    "仅本机处理，保留原文件   ·   自动识别逗号、制表符、分号和竖线"
                 },
                 13.,
                 MUTED,
@@ -690,7 +838,6 @@ impl Desk {
                                 cx.stop_propagation();
                                 if view.job.is_none() {
                                     view.sources[side] = None;
-                                    view.keys.clear();
                                     view.reset_preview();
                                     cx.notify();
                                 }
@@ -702,7 +849,8 @@ impl Desk {
     }
 
     fn preview_panel(&self, cx: &mut Context<Self>) -> Div {
-        let n = self.headers().len();
+        let n = self.columns.visible.len();
+        let total = self.headers().len();
         let samples = self
             .sources
             .iter()
@@ -712,14 +860,10 @@ impl Desk {
             .max()
             .unwrap_or_default();
         let index = self.preview_index;
-        let hint = if self.job.is_some() {
-            "正在读取文件…"
-        } else if self.sources.iter().any(Option::is_none) {
-            "还需选择另一份文件"
-        } else if self.sources.iter().flatten().any(|s| s.preview.is_err()) {
-            "请检查文件与分隔符"
+        let heading = if n == total {
+            format!("列名  ·  {n}")
         } else {
-            "选择能唯一识别记录的一列或多列"
+            format!("列名  ·  {n} / {total}")
         };
         col()
             .flex_1()
@@ -728,9 +872,14 @@ impl Desk {
                 row()
                     .flex_none()
                     .gap(px(10.))
-                    .h(px(32.))
-                    .child(title("选择匹配列", 18.))
-                    .child(text(hint, 13., MUTED).truncate())
+                    .h(px(34.))
+                    .child(title("选择匹配列", 18.).mr(px(4.)))
+                    .when(total > 0, |r| {
+                        r.child(
+                            self.column_field(cx)
+                                .w(px(if self.compact { 220. } else { 280. })),
+                        )
+                    })
                     .child(div().flex_1())
                     .when(samples > 0, |r| {
                         r.child(
@@ -769,57 +918,72 @@ impl Desk {
                 )
             })
             .child(
-                col()
+                row()
                     .flex_1()
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .rounded(px(11.))
-                    .bg(rgb(PAPER))
+                    .min_h_0()
+                    .gap(px(if self.compact { 12. } else { 16. }))
                     .child(
-                        row()
-                            .flex_none()
-                            .bg(rgb(0xeff3f1))
-                            .h(px(36.))
-                            .px(px(18.))
-                            .gap(px(12.))
-                            .child(text(format!("列名  ·  {n}"), 13., TEXT).flex_1())
-                            .child(text("A   原表样本", 13., PURPLE).flex_1())
-                            .child(text("B   新表样本", 13., GREEN).flex_1()),
-                    )
-                    .when(n == 0, |d| {
-                        d.child(row().flex_1().justify_center().child(text(
-                            "暂无可预览的列",
-                            14.,
-                            MUTED,
-                        )))
-                    })
-                    .when(n > 0, |d| {
-                        d.child(
-                            uniform_list(
-                                "columns",
-                                n,
-                                cx.processor(|app, range: std::ops::Range<usize>, _, cx| {
-                                    range.map(|ix| app.preview_row(ix, cx)).collect()
-                                }),
-                            )
-                            .track_scroll(&self.preview_scroll)
-                            .with_decoration(super::scroll::Scrollbar::new(
-                                &self.preview_scroll,
-                                cx,
-                            ))
+                        col()
                             .flex_1()
-                            .min_h_0()
-                            .w_full(),
-                        )
-                    }),
+                            .h_full()
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(rgb(LINE))
+                            .rounded(px(11.))
+                            .bg(rgb(PAPER))
+                            .child(
+                                row()
+                                    .flex_none()
+                                    .bg(rgb(0xeff3f1))
+                                    .h(px(36.))
+                                    .px(px(18.))
+                                    .gap(px(12.))
+                                    .child(text(heading, 13., TEXT).flex_1())
+                                    .child(text("A   原表样本", 13., PURPLE).flex_1())
+                                    .child(text("B   新表样本", 13., GREEN).flex_1()),
+                            )
+                            .when(n == 0, |d| {
+                                d.child(row().flex_1().justify_center().child(text(
+                                    if total == 0 {
+                                        "暂无可预览的列"
+                                    } else {
+                                        "没有匹配的列名"
+                                    },
+                                    14.,
+                                    MUTED,
+                                )))
+                            })
+                            .when(n > 0, |d| {
+                                d.child(
+                                    uniform_list(
+                                        "columns",
+                                        n,
+                                        cx.processor(
+                                            |app, range: std::ops::Range<usize>, _, cx| {
+                                                range.map(|ix| app.preview_row(ix, cx)).collect()
+                                            },
+                                        ),
+                                    )
+                                    .track_scroll(&self.preview_scroll)
+                                    .with_decoration(super::scroll::Scrollbar::new(
+                                        &self.preview_scroll,
+                                        cx,
+                                    ))
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full(),
+                                )
+                            }),
+                    )
+                    .child(self.key_panel(cx)),
             )
     }
 
     fn preview_row(&self, ix: usize, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let focus = self.from_keyboard && !self.order_active && self.columns.cursor == ix;
+        let ix = self.columns.visible[ix];
         let h = &self.headers()[ix];
-        let selected = self.keys.contains(&ix);
-        let focus = self.from_keyboard && self.preview_cursor == ix;
+        let selected = self.order.rank(ix).is_some();
         row()
             .id(("column", ix))
             .w_full()
@@ -830,7 +994,9 @@ impl Desk {
             .bg(rgb(if selected { 0xeff9f4 } else { PAPER }))
             .hover(|s| s.bg(rgb(0xe7f1ec)))
             .on_click(cx.listener(move |app, _, w, cx| {
-                app.focus.focus(w, cx);
+                if !app.column_query.focus.is_focused(w) {
+                    app.focus.focus(w, cx);
+                }
                 app.toggle(ix, cx);
             }))
             .child(div().w(px(3.)).h_full().when(focus, |d| d.bg(rgb(GREEN))))
@@ -841,35 +1007,49 @@ impl Desk {
                     .pr(px(18.))
                     .gap(px(12.))
                     .child(
-                        row().flex_1().gap(px(12.)).child(check(selected)).child(
-                            text(compact(h, 110), 14., if selected { GREEN } else { INK })
-                                .font_weight(FontWeight::MEDIUM)
-                                .truncate(),
-                        ),
+                        row()
+                            .flex_1()
+                            .gap(px(12.))
+                            .child(check(selected))
+                            .child(header_label(h, if selected { GREEN } else { INK })),
                     )
-                    .children(self.sources.iter().map(|slot| {
+                    .children(self.sources.iter().enumerate().map(|(side, slot)| {
                         let cell = slot
                             .as_ref()
                             .and_then(|src| src.sample_value(h, self.preview_index));
-                        let label = match cell {
-                            None => "—",
-                            Some("") => "空值",
-                            Some(s) => s,
+                        let blank = slot
+                            .as_ref()
+                            .is_some_and(|s| s.blank(h, self.preview_index));
+                        let repeated = self.checks[side].repeated & (1 << self.preview_index) != 0;
+                        let affected = selected && (blank || repeated);
+                        let label = if blank {
+                            "空值"
+                        } else {
+                            cell.unwrap_or("—")
                         };
-                        text(
-                            label.to_owned(),
-                            14.,
-                            if matches!(cell, None | Some("")) {
-                                MUTED
-                            } else {
-                                TEXT
-                            },
-                        )
-                        .flex_1()
-                        .truncate()
+                        row()
+                            .flex_1()
+                            .gap(px(5.))
+                            .when(affected, |r| {
+                                r.child(icon(i::CIRCLE_ALERT, 14.).text_color(rgb(AMBER)))
+                            })
+                            .child(
+                                text(
+                                    label.to_owned(),
+                                    14.,
+                                    if affected {
+                                        AMBER
+                                    } else if blank || cell.is_none() {
+                                        MUTED
+                                    } else {
+                                        TEXT
+                                    },
+                                )
+                                .truncate(),
+                            )
                     })),
             )
-            .tooltip(tip(compact(h, 200)))
+            .tooltip(tip(format!("第 {} 列  ·  {}", ix + 1, compact(h, 200))))
     }
 }
 
@@ -888,6 +1068,39 @@ mod tests {
         assert_eq!(second.sample_value("数量", 0), Some("1"));
         assert_eq!(first.sample_value("未知列", 0), None);
         assert_eq!(first.sample_value("商品名称", 8), None);
+        let headers = &first.preview.as_ref().unwrap().headers;
+        for source in [&first, &second] {
+            assert_eq!(source.check(headers, &[0]).groups, 2);
+            assert_eq!(source.check(headers, &[1, 0]).groups, 0);
+        }
+        // The ninth after-record repeats row 8, outside the preview.
+        assert_eq!(second.check(headers, &[0, 1]).rows, SAMPLES);
+        let position = |label| headers.iter().position(|h| h == label).unwrap();
+        assert_eq!(second.check(headers, &[position("商品名称")]).groups, 0);
+        assert_eq!(second.check(headers, &[position("数量")]).groups, 3);
+    }
+
+    #[test]
+    fn checks_unclipped_samples_without_reading_the_source_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long.csv");
+        let prefix = "编号".repeat(1_000);
+        std::fs::write(
+            &path,
+            format!("id|line\n{prefix}01|01\n{prefix}02|01\n{prefix}01|02\n{prefix}01|\n"),
+        )
+        .unwrap();
+        let source = Source::open(Input::new(path.clone()));
+        std::fs::remove_file(path).unwrap();
+        let headers = &source.preview.as_ref().unwrap().headers;
+        assert_eq!(source.sample_value("id", 0), source.sample_value("id", 1));
+        assert_eq!(source.check(headers, &[0]).repeated, 0b1101);
+        let pair = source.check(headers, &[0, 1]);
+        assert_eq!(pair.repeated, 0);
+        assert_eq!(pair.blank, 0b1000);
+        assert_eq!(pair.next_issue(3), Some(3));
+        assert!(!source.blank("id", 3));
+        assert!(source.blank("line", 3));
     }
 
     #[test]

@@ -2,6 +2,8 @@
 
 mod dialogs;
 mod icons;
+mod key_model;
+mod key_panel;
 mod lookup;
 mod menu;
 mod review;
@@ -84,7 +86,7 @@ pub fn run() -> anyhow::Result<()> {
                             desk.settings.reduce_motion = true;
                         }
                         if is_smoke || (args.len() == 1 && args[0] == "--demo") {
-                            desk.open_sample(true, cx);
+                            desk.open_sample(!is_smoke, cx);
                         } else if !args.is_empty() {
                             desk.place_files(0, args.into_iter().map(PathBuf::from).collect(), cx);
                         }
@@ -107,7 +109,7 @@ pub fn run() -> anyhow::Result<()> {
     }
     anyhow::ensure!(
         !is_smoke || completion.get(),
-        "桌面自检未能完成示例对账、筛选和记录切换"
+        "桌面自检未能完成选键、示例对账、筛选和记录切换"
     );
     Ok(())
 }
@@ -135,9 +137,14 @@ struct Desk {
     job: Option<Job>,
     sample: Option<TempDir>,
     sources: [Option<Source>; 2],
-    keys: Vec<usize>,
+    order: key_model::KeyOrder,
+    order_focus: FocusHandle,
+    order_active: bool,
+    order_scroll: UniformListScrollHandle,
+    columns: key_model::ColumnFilter,
+    column_query: lookup::Query,
+    checks: [key_model::SampleCheck; 2],
     preview_index: usize,
-    preview_cursor: usize,
     preview_scroll: UniformListScrollHandle,
     header_error: Option<String>,
     review: Option<Review>,
@@ -176,9 +183,14 @@ impl Desk {
             job: None,
             sample: None,
             sources: [None, None],
-            keys: vec![],
+            order: key_model::KeyOrder::default(),
+            order_focus: cx.focus_handle(),
+            order_active: false,
+            order_scroll: UniformListScrollHandle::default(),
+            columns: key_model::ColumnFilter::default(),
+            column_query: lookup::Query::new(cx.focus_handle()),
+            checks: Default::default(),
             preview_index: 0,
-            preview_cursor: 0,
             preview_scroll: UniformListScrollHandle::default(),
             header_error: None,
             review: None,
@@ -207,6 +219,15 @@ impl Desk {
         let Some((step, complete)) = &mut self.smoke else {
             return;
         };
+        if *step < 2 && self.dialog.is_none() {
+            let setup_step = *step;
+            *step += 1;
+            if !self.smoke_keys(setup_step, w, cx) {
+                eprintln!("桌面选键自检未通过，步骤 {setup_step}");
+                cx.quit();
+            }
+            return;
+        }
         let Some(r) = &self.review else {
             if let Some(Dialog::Error(message)) = &self.dialog {
                 eprintln!("{message}");
@@ -218,17 +239,17 @@ impl Desk {
             cx.quit();
             return;
         }
-        match *step {
+        match *step - 2 {
             0 if r.comparison.summary.total_differences() == 14 && r.rows.len() == 14 => {
-                *step = 1;
+                *step += 1;
                 self.review_key("2", false, w, cx);
             }
             1 if r.kind == Some(reconcile::Kind::Changed) && r.rows.len() == 6 => {
-                *step = 2;
+                *step += 1;
                 self.review_key("down", false, w, cx);
             }
             2 if r.selected == 1 && r.current().is_some_and(|d| !d.changed.is_empty()) => {
-                *step = 3;
+                *step += 1;
                 self.search(vec!["SO-240118".into(), "01".into()], cx);
             }
             3 if r.selected == 3
@@ -249,6 +270,40 @@ impl Desk {
         }
     }
 
+    // Exercise GPUI's marked text and real focus handles before continuing
+    // with the demo. A separate frame paints the duplicate warnings.
+    fn smoke_keys(&mut self, step: u8, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        use gpui::EntityInputHandler;
+        if step == 0 {
+            self.setup_key("f", true, false, w, cx);
+            self.replace_and_mark_text_in_range(None, "明细", None, w, cx);
+            self.setup_key("enter", true, false, w, cx);
+            self.setup_key("enter", false, false, w, cx);
+            if self.job.is_some() || self.order.indices() != [0, 1] {
+                return false;
+            }
+            self.replace_text_in_range(None, "明细", w, cx);
+            self.setup_key("enter", false, false, w, cx);
+            return self.columns.current() == Some(1) && self.order.indices() == [0];
+        }
+        if self.checks.iter().any(|s| s.groups != 2) || !self.column_query.focus.is_focused(w) {
+            return false;
+        }
+        self.setup_key("enter", false, false, w, cx);
+        self.setup_key("escape", false, false, w, cx);
+        self.setup_key("f6", false, false, w, cx);
+        self.setup_key("up", false, true, w, cx);
+        if self.order.indices() != [1, 0] || self.columns.current() != Some(1) {
+            return false;
+        }
+        self.setup_key("down", false, true, w, cx);
+        if self.order.indices() != [0, 1] {
+            return false;
+        }
+        self.setup_key("enter", true, false, w, cx);
+        self.job.is_some()
+    }
+
     fn begin_transition(&mut self) {
         self.transition = (!self.settings.reduce_motion && !self.from_keyboard).then(Instant::now);
     }
@@ -261,7 +316,6 @@ impl Desk {
         self.begin_transition();
         self.sample = None;
         self.sources = [None, None];
-        self.keys.clear();
         self.reset_preview();
         self.notice = None;
         self.dialog = None;
@@ -331,7 +385,7 @@ impl Desk {
             if key == "escape" {
                 self.cancel(cx);
             }
-        } else if key == "f1" || key == "?" {
+        } else if key == "f1" || (key == "?" && !self.column_query.focus.is_focused(window)) {
             self.show_dialog(Dialog::Shortcuts, window, cx);
         } else if cmd && key == "n" {
             self.reset(cx);
@@ -476,6 +530,10 @@ impl Render for Desk {
         let viewport = window.viewport_size();
         let compact_header = viewport.width < px(1020.) || viewport.height < px(705.);
         self.compact = compact_header;
+        if self.review.is_none() {
+            self.sync_columns();
+            self.order_active = self.order_focus.is_focused(window);
+        }
         if self.dialog.is_some() {
             if !self.query.focus.is_focused(window)
                 && !self.modal_focus.contains_focused(window, cx)
@@ -485,6 +543,9 @@ impl Render for Desk {
         } else if window.focused(cx).is_none()
             || self.modal_focus.contains_focused(window, cx)
             || self.query.focus.is_focused(window)
+            || ((self.job.is_some() || self.review.is_some() || self.headers().is_empty())
+                && (self.column_query.focus.is_focused(window)
+                    || self.order_focus.is_focused(window)))
         {
             self.focus.focus(window, cx);
         }

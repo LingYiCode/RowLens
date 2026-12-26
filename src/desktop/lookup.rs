@@ -1,4 +1,4 @@
-//! The two lookup modes share a native single-line editor. GPUI gives the IME
+//! Column filters and both lookup modes share a native single-line editor. GPUI gives the IME
 //! UTF-16 offsets, while Rust strings, selection and shaped glyphs use byte indices.
 use std::ops::Range;
 
@@ -49,12 +49,12 @@ fn key_parts(value: &str, count: usize) -> Option<Vec<String>> {
 
 pub(super) struct Query {
     pub(super) focus: FocusHandle,
-    value: String,
+    pub(super) value: String,
     anchor: usize,
     caret: usize,
-    marked: Option<Range<usize>>,
+    pub(super) marked: Option<Range<usize>>,
     layout: Option<(Bounds<Pixels>, ShapedLine)>,
-    error: Option<&'static str>,
+    pub(super) error: Option<&'static str>,
 }
 
 impl Query {
@@ -177,6 +177,21 @@ impl Query {
 }
 
 impl Desk {
+    fn editor(&self) -> &Query {
+        if self.review.is_some() {
+            &self.query
+        } else {
+            &self.column_query
+        }
+    }
+    fn editor_mut(&mut self) -> &mut Query {
+        if self.review.is_some() {
+            &mut self.query
+        } else {
+            &mut self.column_query
+        }
+    }
+
     pub(super) fn open_lookup(&mut self, key: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.job.is_some() || self.review.as_ref().is_none_or(|r| r.rows.is_empty()) {
             return;
@@ -223,12 +238,28 @@ impl Desk {
         if self.query.marked.is_some() {
             return;
         }
-        let q = &mut self.query;
-        let selected = q.selection();
         match key {
             "escape" => self.dismiss(w, cx),
             "enter" => self.submit_lookup(w, cx),
             "g" | "f" if cmd => self.open_lookup(key == "f", w, cx),
+            _ => return self.edit_query_key(key, cmd, shift, w, cx),
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn edit_query_key(
+        &mut self,
+        key: &str,
+        cmd: bool,
+        shift: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let q = self.editor_mut();
+        let selected = q.selection();
+        match key {
             "a" if cmd => {
                 q.anchor = 0;
                 q.caret = q.value.len();
@@ -268,9 +299,109 @@ impl Desk {
             _ => return,
         }
         w.prevent_default();
-        w.notify_text_input_changed(&self.query.focus);
+        w.notify_text_input_changed(&q.focus);
         cx.stop_propagation();
         cx.notify();
+    }
+
+    pub(super) fn column_field(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        self.query_field(
+            "搜索列名".into(),
+            i::SEARCH,
+            self.column_query.error.is_some(),
+            cx,
+        )
+    }
+
+    fn query_field(
+        &self,
+        placeholder: String,
+        glyph: &'static [u8],
+        invalid: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let inline = self.review.is_none();
+        let entity = cx.entity();
+        let input = canvas(
+            |_, _, _| (),
+            move |bounds, _, w, cx| {
+                let focus = entity.read(cx).editor().focus.clone();
+                w.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
+                entity.update(cx, |app, cx| {
+                    app.editor_mut().paint(bounds, &placeholder, w, cx)
+                });
+            },
+        )
+        .w_full()
+        .h(px(23.));
+        row()
+            .id(if inline {
+                "column-filter"
+            } else {
+                "lookup-input"
+            })
+            .track_focus(&self.editor().focus)
+            .tab_index(0)
+            .h(px(if inline { 34. } else { 44. }))
+            .bg(rgb(PAPER))
+            .border_1()
+            .border_color(rgb(if invalid { RED } else { CONTROL }))
+            .rounded(px(8.))
+            .focus(move |s| s.border_color(rgb(if invalid { RED } else { GREEN })))
+            .cursor(CursorStyle::IBeam)
+            .px(px(11.))
+            .gap(px(8.))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, event: &gpui::MouseDownEvent, w, cx| {
+                    let q = app.editor_mut();
+                    q.focus.focus(w, cx);
+                    if event.click_count >= 2 {
+                        q.anchor = 0;
+                        q.caret = q.value.len();
+                    } else if let Some(index) = q.index_at(event.position.x) {
+                        if !event.modifiers.shift {
+                            q.anchor = index;
+                        }
+                        q.caret = index;
+                    }
+                    w.notify_text_selection_changed(&q.focus);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|app, event: &gpui::MouseMoveEvent, w, cx| {
+                if event.dragging()
+                    && let Some(index) = app.editor().index_at(event.position.x)
+                {
+                    app.editor_mut().caret = index;
+                    w.notify_text_selection_changed(&app.editor().focus);
+                    cx.notify();
+                }
+            }))
+            .child(icon(glyph, 16.).text_color(rgb(MUTED)))
+            .child(row().flex_1().overflow_hidden().child(input))
+            .when(inline, |d| {
+                if self.column_query.value.is_empty() && !invalid {
+                    d.child(text(
+                        if cfg!(target_os = "macos") {
+                            "⌘ F"
+                        } else {
+                            "Ctrl F"
+                        },
+                        12.,
+                        MUTED,
+                    ))
+                } else {
+                    d.child(
+                        symbol("clear-column-filter", i::X, "清除搜索  Esc")
+                            .size(px(26.))
+                            .on_click(cx.listener(|app, _, w, cx| {
+                                cx.stop_propagation();
+                                app.clear_filter(w, cx);
+                            })),
+                    )
+                }
+            })
     }
 
     pub(super) fn lookup_panel(&self, key: bool, cx: &mut Context<Self>) -> Div {
@@ -296,17 +427,6 @@ impl Desk {
                 "请输入范围内的整数，不含千位分隔符。"
             })
         });
-        let entity = cx.entity();
-        let input = canvas(
-            |_, _, _| (),
-            move |bounds, _, w, cx| {
-                let focus = entity.read(cx).query.focus.clone();
-                w.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
-                entity.update(cx, |app, cx| app.query.paint(bounds, &placeholder, w, cx));
-            },
-        )
-        .w_full()
-        .h(px(23.));
         let help = if key && keys.len() > 1 {
             format!(
                 "输入首列的完整值，或按 {} 的顺序粘贴多列，用制表符分隔。",
@@ -339,48 +459,12 @@ impl Desk {
                         MUTED,
                     )),
             )
-            .child(
-                row()
-                    .id("lookup-input")
-                    .track_focus(&self.query.focus)
-                    .tab_index(0)
-                    .h(px(44.))
-                    .border_1()
-                    .border_color(rgb(if err.is_some() { RED } else { LINE }))
-                    .rounded(px(8.))
-                    .focus(move |s| s.border_color(rgb(if err.is_some() { RED } else { GREEN })))
-                    .cursor(CursorStyle::IBeam)
-                    .px(px(11.))
-                    .gap(px(8.))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|app, event: &gpui::MouseDownEvent, w, cx| {
-                            app.query.focus.focus(w, cx);
-                            if event.click_count >= 2 {
-                                app.query.anchor = 0;
-                                app.query.caret = app.query.value.len();
-                            } else if let Some(index) = app.query.index_at(event.position.x) {
-                                if !event.modifiers.shift {
-                                    app.query.anchor = index;
-                                }
-                                app.query.caret = index;
-                            }
-                            w.notify_text_selection_changed(&app.query.focus);
-                            cx.notify();
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(|app, event: &gpui::MouseMoveEvent, w, cx| {
-                        if event.dragging()
-                            && let Some(index) = app.query.index_at(event.position.x)
-                        {
-                            app.query.caret = index;
-                            w.notify_text_selection_changed(&app.query.focus);
-                            cx.notify();
-                        }
-                    }))
-                    .child(icon(if key { i::SEARCH } else { i::HASH }, 16.).text_color(rgb(MUTED)))
-                    .child(row().flex_1().overflow_hidden().child(input)),
-            )
+            .child(self.query_field(
+                placeholder,
+                if key { i::SEARCH } else { i::HASH },
+                err.is_some(),
+                cx,
+            ))
             .child(text(
                 err.map_or(help, str::to_owned),
                 13.,
@@ -414,9 +498,9 @@ impl EntityInputHandler for Desk {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let range = from_utf16(&self.query.value, range);
-        *actual = Some(to_utf16(&self.query.value, range.clone()));
-        Some(self.query.value[range].to_owned())
+        let range = from_utf16(&self.editor().value, range);
+        *actual = Some(to_utf16(&self.editor().value, range.clone()));
+        Some(self.editor().value[range].to_owned())
     }
     fn selected_text_range(
         &mut self,
@@ -425,8 +509,8 @@ impl EntityInputHandler for Desk {
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         Some(UTF16Selection {
-            range: to_utf16(&self.query.value, self.query.selection()),
-            reversed: self.query.anchor > self.query.caret,
+            range: to_utf16(&self.editor().value, self.editor().selection()),
+            reversed: self.editor().anchor > self.editor().caret,
         })
     }
     fn set_selected_text_range(
@@ -435,24 +519,24 @@ impl EntityInputHandler for Desk {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let selected = from_utf16(&self.query.value, range);
-        self.query.anchor = selected.start;
-        self.query.caret = selected.end;
-        w.notify_text_selection_changed(&self.query.focus);
+        let selected = from_utf16(&self.editor().value, range);
+        self.editor_mut().anchor = selected.start;
+        self.editor_mut().caret = selected.end;
+        w.notify_text_selection_changed(&self.editor().focus);
         cx.notify();
     }
     fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
-        Some(self.query.value.encode_utf16().count())
+        Some(self.editor().value.encode_utf16().count())
     }
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.query
+        self.editor()
             .marked
             .clone()
-            .map(|r| to_utf16(&self.query.value, r))
+            .map(|r| to_utf16(&self.editor().value, r))
     }
     fn unmark_text(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.query.marked = None;
-        w.notify_text_input_changed(&self.query.focus);
+        self.editor_mut().marked = None;
+        w.notify_text_input_changed(&self.editor().focus);
         cx.notify();
     }
     fn replace_text_in_range(
@@ -462,8 +546,8 @@ impl EntityInputHandler for Desk {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.query.change(range, value, false, None);
-        w.notify_text_input_changed(&self.query.focus);
+        self.editor_mut().change(range, value, false, None);
+        w.notify_text_input_changed(&self.editor().focus);
         cx.notify();
     }
     fn replace_and_mark_text_in_range(
@@ -474,8 +558,8 @@ impl EntityInputHandler for Desk {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.query.change(range, value, true, selected);
-        w.notify_text_input_changed(&self.query.focus);
+        self.editor_mut().change(range, value, true, selected);
+        w.notify_text_input_changed(&self.editor().focus);
         cx.notify();
     }
     fn bounds_for_range(
@@ -485,8 +569,8 @@ impl EntityInputHandler for Desk {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let (b, line) = self.query.layout.as_ref()?;
-        let selection = from_utf16(&self.query.value, range);
+        let (b, line) = self.editor().layout.as_ref()?;
+        let selection = from_utf16(&self.editor().value, range);
         Some(Bounds::from_corners(
             point(b.left() + line.x_for_index(selection.start), b.top()),
             point(b.left() + line.x_for_index(selection.end), b.bottom()),
@@ -509,9 +593,9 @@ impl EntityInputHandler for Desk {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        self.query
+        self.editor()
             .index_at(p.x)
-            .map(|ix| self.query.value[..ix].encode_utf16().count())
+            .map(|ix| self.editor().value[..ix].encode_utf16().count())
     }
 }
 
