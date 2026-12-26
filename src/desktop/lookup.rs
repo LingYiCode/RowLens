@@ -2,11 +2,11 @@
 //! UTF-16 offsets, while Rust strings, selection and shaped glyphs use byte indices.
 use std::ops::Range;
 
-use super::{Desk, dialogs::Dialog, icons as i, style::*};
+use super::{Desk, icons as i, review::Review, style::*, work::Navigation};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Div, ElementInputHandler, EntityInputHandler,
     FocusHandle, MouseButton, Pixels, Point, ShapedLine, TextAlign, TextRun, UTF16Selection,
-    Window, canvas, div, fill, point, prelude::*, px, rgb,
+    Window, canvas, fill, point, prelude::*, px, rgb,
 };
 
 const INPUT_LIMIT: usize = 8192;
@@ -42,9 +42,44 @@ fn ordinal(input: &str, total: u64) -> Option<u64> {
         .map(|n| n - 1)
 }
 
-fn key_parts(value: &str, count: usize) -> Option<Vec<String>> {
+pub(super) fn key_parts(value: &str, count: usize) -> Option<Vec<String>> {
     let parts = value.split('\t').map(str::to_owned).collect::<Vec<_>>();
     (!value.is_empty() && parts.len() <= count).then_some(parts)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Key,
+    Ordinal,
+}
+
+fn hit_target(hits: &Range<u64>, current: u64, backwards: bool) -> Option<u64> {
+    if hits.is_empty() {
+        return None;
+    }
+    Some(if backwards {
+        if hits.contains(&current) && current > hits.start {
+            current - 1
+        } else {
+            hits.end - 1
+        }
+    } else if hits.contains(&current) && current < hits.end - 1 {
+        current + 1
+    } else {
+        hits.start
+    })
+}
+
+fn hit_counter(hits: &Range<u64>, current: u64) -> String {
+    if hits.is_empty() {
+        return "没有匹配项".into();
+    }
+    let selected = if hits.contains(&current) {
+        number(current - hits.start + 1)
+    } else {
+        "—".into()
+    };
+    format!("{selected} / {}", number(hits.end - hits.start))
 }
 
 pub(super) struct Query {
@@ -192,37 +227,77 @@ impl Desk {
         }
     }
 
-    pub(super) fn open_lookup(&mut self, key: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.job.is_some() || self.review.as_ref().is_none_or(|r| r.rows.is_empty()) {
-            return;
-        }
-        self.query = Query::new(self.query.focus.clone());
-        self.show_dialog(Dialog::Lookup(key), w, cx);
-        self.query.focus.focus(w, cx);
-        w.notify_text_input_changed(&self.query.focus);
+    pub(super) fn lookup_mode(&self) -> Option<Mode> {
+        self.review.as_ref()?.lookup
     }
 
-    fn submit_lookup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(Dialog::Lookup(by_key)) = self.dialog else {
-            return;
-        };
-        let Some(r) = &self.review else { return };
-        if self.query.marked.is_some() || self.query.error.is_some() {
+    pub(super) fn open_lookup(&mut self, mode: Mode, w: &mut Window, cx: &mut Context<Self>) {
+        if self.blocking_job()
+            || self
+                .review
+                .as_ref()
+                .is_none_or(|r| r.comparison.summary.total_differences() == 0)
+        {
             return;
         }
-        if by_key {
-            let Some(values) = key_parts(&self.query.value, r.comparison.keys.len()) else {
-                return;
-            };
-            self.dismiss(w, cx);
-            self.search(values, cx);
-        } else {
-            let kind = r.kind;
-            let Some(target) = ordinal(&self.query.value, r.comparison.summary.count(kind)) else {
-                return;
-            };
-            self.dismiss(w, cx);
-            self.fetch(kind, target, false, cx);
+        self.cancel_navigation();
+        self.notice = None;
+        if let Some(r) = &mut self.review
+            && r.lookup != Some(mode)
+        {
+            self.query = Query::new(self.query.focus.clone());
+            r.lookup = Some(mode);
+            r.hits = None;
+        }
+        self.query.focus.focus(w, cx);
+        self.query.anchor = 0;
+        self.query.caret = self.query.value.len();
+        w.notify_text_input_changed(&self.query.focus);
+        cx.notify();
+    }
+
+    pub(super) fn close_lookup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.query_edited();
+        if let Some(r) = &mut self.review {
+            r.lookup = None;
+        }
+        self.query = Query::new(self.query.focus.clone());
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+
+    fn query_edited(&mut self) {
+        if self.searching() {
+            self.cancel_navigation();
+        }
+        if let Some(r) = &mut self.review {
+            r.hits = None;
+        }
+    }
+
+    fn submit_lookup(&mut self, backwards: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = &self.review else { return };
+        if self.query.marked.is_some() || self.query.error.is_some() || self.searching() {
+            return;
+        }
+        match r.lookup {
+            Some(Mode::Key) => {
+                if let Some(hits) = &r.hits {
+                    if let Some(target) = hit_target(hits, r.position(), backwards) {
+                        self.navigate(Navigation::Hit(target), cx);
+                    }
+                } else if let Some(values) = key_parts(&self.query.value, r.comparison.keys.len()) {
+                    self.navigate(Navigation::Find { values, backwards }, cx);
+                }
+            }
+            Some(Mode::Ordinal) => {
+                if let Some(target) = ordinal(&self.query.value, r.comparison.summary.count(r.kind))
+                {
+                    self.close_lookup(w, cx);
+                    self.fetch(target, false, cx);
+                }
+            }
+            None => (),
         }
     }
 
@@ -234,14 +309,19 @@ impl Desk {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // During composition, Enter (and navigation) belongs to the IME.
+        // During composition, Enter and navigation belong to the IME.
         if self.query.marked.is_some() {
             return;
         }
         match key {
-            "escape" => self.dismiss(w, cx),
-            "enter" => self.submit_lookup(w, cx),
-            "g" | "f" if cmd => self.open_lookup(key == "f", w, cx),
+            "escape" => self.close_lookup(w, cx),
+            "enter" => self.submit_lookup(shift, w, cx),
+            "f3" if self.lookup_mode() != Some(Mode::Key) => self.open_lookup(Mode::Key, w, cx),
+            "f3" => self.submit_lookup(shift, w, cx),
+            "g" | "f" if cmd => {
+                self.open_lookup(if key == "f" { Mode::Key } else { Mode::Ordinal }, w, cx)
+            }
+            "up" | "down" | "pageup" | "pagedown" => self.review_key(key, cmd, w, cx),
             _ => return self.edit_query_key(key, cmd, shift, w, cx),
         }
         w.prevent_default();
@@ -300,6 +380,9 @@ impl Desk {
         }
         w.prevent_default();
         w.notify_text_input_changed(&q.focus);
+        if matches!(key, "backspace" | "delete" | "x" | "v") {
+            self.query_edited();
+        }
         cx.stop_propagation();
         cx.notify();
     }
@@ -320,7 +403,7 @@ impl Desk {
         invalid: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let inline = self.review.is_none();
+        let column = self.review.is_none();
         let entity = cx.entity();
         let input = canvas(
             |_, _, _| (),
@@ -335,14 +418,14 @@ impl Desk {
         .w_full()
         .h(px(23.));
         row()
-            .id(if inline {
+            .id(if column {
                 "column-filter"
             } else {
                 "lookup-input"
             })
             .track_focus(&self.editor().focus)
             .tab_index(0)
-            .h(px(if inline { 34. } else { 44. }))
+            .h(px(34.))
             .bg(rgb(PAPER))
             .border_1()
             .border_color(rgb(if invalid { RED } else { CONTROL }))
@@ -380,7 +463,7 @@ impl Desk {
             }))
             .child(icon(glyph, 16.).text_color(rgb(MUTED)))
             .child(row().flex_1().overflow_hidden().child(input))
-            .when(inline, |d| {
+            .when(column, |d| {
                 if self.column_query.value.is_empty() && !invalid {
                     d.child(text(
                         if cfg!(target_os = "macos") {
@@ -404,88 +487,179 @@ impl Desk {
             })
     }
 
-    pub(super) fn lookup_panel(&self, key: bool, cx: &mut Context<Self>) -> Div {
-        let Some(r) = &self.review else { return col() };
+    pub(super) fn lookup_bar(&self, r: &Review, mode: Mode, cx: &mut Context<Self>) -> Div {
         let count = r.comparison.summary.count(r.kind);
-        let label = r.kind.map_or("全部差异", reconcile::Kind::label);
-        let keys = &r.comparison.keys;
+        let key = mode == Mode::Key;
+        let searching = self.searching();
+        let value = &self.query.value;
         let placeholder = if key {
-            format!("输入或粘贴「{}」", compact(&keys[0], 25))
-        } else {
-            format!("请输入 1 至 {} 的序号", number(count))
-        };
-        let correct = if key {
-            key_parts(&self.query.value, keys.len()).is_some()
-        } else {
-            ordinal(&self.query.value, count).is_some()
-        };
-        let enabled = correct && self.query.marked.is_none() && self.query.error.is_none();
-        let err = self.query.error.or_else(|| {
-            (!correct && !self.query.value.is_empty()).then_some(if key {
-                "粘贴的列数超过匹配列数量。"
+            let first = compact(&r.comparison.keys[0], 16);
+            if r.comparison.keys.len() > 1 {
+                format!("输入「{first}」或粘贴多列")
             } else {
-                "请输入范围内的整数，不含千位分隔符。"
-            })
+                format!("精确匹配「{first}」")
+            }
+        } else if count > 0 {
+            format!("当前列表序号 1 – {}", number(count))
+        } else {
+            "当前分类为空".into()
+        };
+        let invalid = self.query.error.or_else(|| {
+            if value.is_empty() || self.query.marked.is_some() {
+                None
+            } else if key && value.split('\t').count() > r.comparison.keys.len() {
+                Some("超出匹配列数量")
+            } else if !key && ordinal(value, count).is_none() {
+                Some("序号超出范围")
+            } else {
+                None
+            }
         });
-        let help = if key && keys.len() > 1 {
+        let enabled = invalid.is_none()
+            && !value.is_empty()
+            && self.query.marked.is_none()
+            && !searching
+            && r.hits.as_ref().is_none_or(|h| !h.is_empty())
+            && count > 0;
+        let hint = if let Some(error) = invalid {
+            error.to_owned()
+        } else if count == 0 {
+            "当前分类为空".into()
+        } else if searching {
+            "正在查找…".into()
+        } else if let Some(hits) = &r.hits {
+            hit_counter(hits, r.position())
+        } else if !key {
+            "按当前分类的序号跳转".into()
+        } else if r.comparison.keys.len() > 1 {
+            "多列用制表符分隔".into()
+        } else {
+            "保留前导零和空格".into()
+        };
+        let found = r.hits.as_ref().is_some_and(|h| !h.is_empty());
+        let can_step = r
+            .hits
+            .as_ref()
+            .is_some_and(|h| h.end - h.start > 1 || !h.contains(&r.position()));
+        let detail = if key {
             format!(
-                "输入首列的完整值，或按 {} 的顺序粘贴多列，用制表符分隔。",
+                "按 {} 顺序输入完整列值。可只填前几列，多列用制表符分隔。",
                 self.key_description()
             )
-        } else if key {
-            "匹配键需完全相同，保留大小写、前导零和空格。".to_string()
         } else {
-            "按当前分类的差异序号定位，表格中的行号可能不同。".to_string()
+            "序号从 1 开始，按当前分类内的差异排列。".into()
         };
-        col()
-            .gap(px(14.))
+        row()
+            .flex_none()
+            .h(px(if self.compact { 46. } else { 50. }))
+            .px(px(8.))
+            .gap(px(if self.compact { 6. } else { 9. }))
+            .bg(rgb(PAPER))
+            .rounded(px(11.))
+            .border_1()
+            .border_color(rgb(LINE))
             .child(
-                row()
-                    .gap(px(6.))
-                    .children([(true, "按匹配键"), (false, "按序号")].into_iter().map(
-                        |(mode, label)| {
-                            ghost(("lookup-mode", usize::from(mode)))
+                row().flex_none().gap(px(2.)).children(
+                    [(Mode::Key, "匹配键"), (Mode::Ordinal, "列表序号")]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (action, label))| {
+                            ghost(("lookup-mode", index))
                                 .child(label)
-                                .when(mode == key, |d| d.bg(rgb(MINT)).text_color(rgb(GREEN)))
+                                .when(action == mode, |d| d.bg(rgb(MINT)).text_color(rgb(GREEN)))
                                 .on_click(
-                                    cx.listener(move |app, _, w, cx| app.open_lookup(mode, w, cx)),
+                                    cx.listener(move |app, _, w, cx| {
+                                        app.open_lookup(action, w, cx)
+                                    }),
                                 )
-                        },
-                    ))
-                    .child(div().flex_1())
-                    .child(text(
-                        format!("{label}  ·  {} 条", number(count)),
-                        13.,
-                        MUTED,
-                    )),
+                        }),
+                ),
             )
-            .child(self.query_field(
-                placeholder,
-                if key { i::SEARCH } else { i::HASH },
-                err.is_some(),
-                cx,
-            ))
-            .child(text(
-                err.map_or(help, str::to_owned),
-                13.,
-                if err.is_some() { RED } else { MUTED },
-            ))
+            .child(
+                self.query_field(
+                    placeholder,
+                    if key { i::SEARCH } else { i::HASH },
+                    invalid.is_some(),
+                    cx,
+                )
+                .flex_1()
+                .tooltip(tip(detail)),
+            )
             .child(
                 row()
+                    .flex_none()
+                    .w(px(if self.compact { 232. } else { 270. }))
                     .justify_end()
-                    .gap(px(10.))
+                    .gap(px(6.))
                     .child(
-                        button("lookup-cancel")
-                            .child("取消")
-                            .on_click(cx.listener(|app, _, w, cx| app.dismiss(w, cx))),
+                        text(
+                            hint,
+                            13.,
+                            if invalid.is_some() {
+                                RED
+                            } else if found {
+                                GREEN
+                            } else if r.hits.is_some() {
+                                AMBER
+                            } else {
+                                MUTED
+                            },
+                        )
+                        .truncate()
+                        .when(found, |d| {
+                            d.bg(rgb(MINT)).px(px(8.)).py(px(2.)).rounded(px(5.))
+                        }),
                     )
-                    .child(
-                        primary("lookup-go", enabled)
-                            .child(if key { "查找" } else { "跳转" })
-                            .when(enabled, |d| {
-                                d.on_click(cx.listener(|app, _, w, cx| app.submit_lookup(w, cx)))
+                    .when(found, |bar| {
+                        bar.children(
+                            [
+                                (
+                                    "lookup-previous",
+                                    i::ARROW_UP,
+                                    "上一条匹配项   Shift + Enter 或 Shift + F3",
+                                    true,
+                                ),
+                                (
+                                    "lookup-next",
+                                    i::ARROW_DOWN,
+                                    "下一条匹配项   Enter 或 F3",
+                                    false,
+                                ),
+                            ]
+                            .into_iter()
+                            .map(|(id, glyph, label, backwards)| {
+                                symbol(id, glyph, label)
+                                    .when(!enabled || !can_step, |s| {
+                                        s.opacity(0.35).cursor_default()
+                                    })
+                                    .when(enabled && can_step, |s| {
+                                        s.on_click(cx.listener(move |view, _, w, cx| {
+                                            view.query.focus.focus(w, cx);
+                                            view.submit_lookup(backwards, w, cx);
+                                        }))
+                                    })
                             }),
-                    ),
+                        )
+                    })
+                    .when(!found, |bar| {
+                        bar.child(
+                            primary("lookup-go", enabled)
+                                .h(px(32.))
+                                .px(px(14.))
+                                .child(if key { "查找" } else { "跳转" })
+                                .when(enabled, |b| {
+                                    b.on_click(cx.listener(|app, _, w, cx| {
+                                        app.query.focus.focus(w, cx);
+                                        app.submit_lookup(false, w, cx);
+                                    }))
+                                }),
+                        )
+                    }),
+            )
+            .child(rule())
+            .child(
+                symbol("lookup-close", i::X, "关闭查找  Esc")
+                    .on_click(cx.listener(|app, _, w, cx| app.close_lookup(w, cx))),
             )
     }
 }
@@ -547,6 +721,7 @@ impl EntityInputHandler for Desk {
         cx: &mut Context<Self>,
     ) {
         self.editor_mut().change(range, value, false, None);
+        self.query_edited();
         w.notify_text_input_changed(&self.editor().focus);
         cx.notify();
     }
@@ -559,6 +734,7 @@ impl EntityInputHandler for Desk {
         cx: &mut Context<Self>,
     ) {
         self.editor_mut().change(range, value, true, selected);
+        self.query_edited();
         w.notify_text_input_changed(&self.editor().focus);
         cx.notify();
     }
@@ -602,6 +778,23 @@ impl EntityInputHandler for Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn steps_through_a_cached_range_across_pages_in_both_directions() {
+        let hits = 99..245;
+        assert_eq!(hit_target(&hits, 99, false), Some(100));
+        assert_eq!(hit_target(&hits, 100, true), Some(99));
+        assert_eq!(hit_target(&hits, 244, false), Some(99));
+        assert_eq!(hit_target(&hits, 99, true), Some(244));
+        assert_eq!(hit_target(&hits, 708, true), Some(244));
+        assert_eq!(hit_target(&hits, 0, false), Some(99));
+        assert_eq!(hit_counter(&hits, 0), "— / 146");
+        assert_eq!(hit_counter(&hits, 100), "2 / 146");
+        assert_eq!(hit_target(&(0..0), 1, true), None);
+        assert_eq!(hit_target(&(1..2), 1, true), Some(1));
+        assert_eq!(hit_target(&(1..2), 1, false), Some(1));
+        assert_eq!(hit_target(&(0..u64::MAX), u64::MAX - 1, false), Some(0));
+    }
+
     #[test]
     fn ordinal_skips_zero_and_out_of_range_entries() {
         assert_eq!(ordinal("0", 300), None);

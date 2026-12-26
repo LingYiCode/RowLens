@@ -7,7 +7,7 @@ use gpui::{
 };
 use reconcile::{Comparison, Difference, Kind, Row};
 
-use super::{Desk, dialogs::Dialog, icons as i, style::*};
+use super::{Desk, dialogs::Dialog, icons as i, lookup::Mode, style::*};
 
 const FILTERS: [Option<Kind>; 5] = [
     None,
@@ -44,7 +44,7 @@ fn badge(kind: Kind) -> Div {
 fn record_label(row: Option<&Row>) -> String {
     row.map_or_else(
         || "无对应记录".into(),
-        |r| format!("第 {} 行", number(r.record)),
+        |r| format!("源记录 #{}", number(r.record)),
     )
 }
 
@@ -58,6 +58,9 @@ pub(super) struct Review {
     pub(super) kind: Option<Kind>,
     pub(super) offset: u64,
     pub(super) selected: usize,
+    pub(super) lookup: Option<Mode>,
+    // None means unsubmitted. An empty range caches a negative result.
+    pub(super) hits: Option<std::ops::Range<u64>>,
     pub(super) scroll: UniformListScrollHandle,
     pub(super) painted: Cell<bool>,
     key_indices: Vec<usize>,
@@ -95,6 +98,8 @@ impl Review {
             kind: None,
             offset: 0,
             selected: 0,
+            lookup: None,
+            hits: None,
             scroll: Default::default(),
             key_indices,
             changed_only: false,
@@ -110,6 +115,9 @@ impl Review {
         offset: u64,
         selected: usize,
     ) {
+        if self.kind != kind {
+            self.hits = None;
+        }
         self.rows = rows;
         self.kind = kind;
         self.offset = offset;
@@ -129,6 +137,10 @@ impl Review {
     fn next_offset(&self) -> Option<u64> {
         let end = self.offset + self.rows.len() as u64;
         (end < self.comparison.summary.count(self.kind) && !self.rows.is_empty()).then_some(end)
+    }
+
+    pub(super) fn position(&self) -> u64 {
+        self.offset + self.selected as u64
     }
 
     pub(super) fn current(&self) -> Option<&Difference> {
@@ -266,8 +278,12 @@ impl Desk {
     }
 
     fn move_row(&mut self, forward: bool, page: bool, cx: &mut Context<Self>) {
+        if self.blocking_job() {
+            return;
+        }
+        self.cancel_navigation();
         let Some(r) = &mut self.review else { return };
-        if self.job.is_some() || r.rows.is_empty() {
+        if r.rows.is_empty() {
             return;
         }
         if page || (forward && r.selected + 1 == r.rows.len()) || (!forward && r.selected == 0) {
@@ -277,8 +293,7 @@ impl Desk {
                 r.offset.checked_sub(1)
             };
             if let Some(next) = offset {
-                let kind = r.kind;
-                self.fetch(kind, next, !forward && page, cx);
+                self.fetch(next, !forward && page, cx);
             }
         } else {
             r.select(if forward {
@@ -299,22 +314,30 @@ impl Desk {
     ) {
         match key {
             "e" if cmd => self.open_export(w, cx),
-            "g" | "f" if cmd => self.open_lookup(key == "f", w, cx),
+            "g" | "f" if cmd => {
+                self.open_lookup(if key == "f" { Mode::Key } else { Mode::Ordinal }, w, cx)
+            }
             "c" if cmd => self.copy_key(cx),
+            "escape" if self.job.is_some() => {
+                self.cancel_navigation();
+                cx.notify();
+            }
             "escape" => self.edit(w, cx),
             "up" | "down" | "pageup" | "pagedown" => {
                 self.focus.focus(w, cx);
                 self.move_row(key.ends_with("down"), key.starts_with("page"), cx);
             }
-            "home" | "end"
-                if let Some(r) = self.review.as_mut()
-                    && !r.rows.is_empty() =>
-            {
-                r.select(if key == "home" { 0 } else { r.rows.len() - 1 });
-                cx.notify();
+            "home" | "end" => {
+                self.cancel_navigation();
+                if let Some(r) = &mut self.review
+                    && !r.rows.is_empty()
+                {
+                    r.select(if key == "home" { 0 } else { r.rows.len() - 1 });
+                    cx.notify();
+                }
             }
             "1" | "2" | "3" | "4" | "5" if !cmd => {
-                self.fetch(FILTERS[(key.as_bytes()[0] - b'1') as usize], 0, false, cx);
+                self.filter(FILTERS[(key.as_bytes()[0] - b'1') as usize], cx);
             }
             _ => (),
         }
@@ -426,7 +449,7 @@ impl Desk {
                     .tooltip(tip(format!("{label} {count}   ·   {}", index + 1)))
                     .on_click(cx.listener(move |app, _, w, cx| {
                         app.focus.focus(w, cx);
-                        app.fetch(kind, 0, false, cx);
+                        app.filter(kind, cx);
                     }))
             }))
             .child(div().flex_1())
@@ -438,22 +461,27 @@ impl Desk {
                             .max_w(px(260.)),
                     )
             })
-            .when(!r.rows.is_empty(), |d| {
+            .when(r.lookup.is_none(), |d| {
                 d.child(
                     button("search-key")
                         .child(icon(i::SEARCH, 15.))
                         .child("查找")
-                        .on_click(cx.listener(|app, _, w, cx| app.open_lookup(true, w, cx))),
+                        .on_click(cx.listener(|app, _, w, cx| app.open_lookup(Mode::Key, w, cx))),
                 )
             });
-        panel.child(tabs).child(
-            row()
-                .flex_1()
-                .min_h_0()
-                .gap(px(if self.compact { 10. } else { 16. }))
-                .child(self.record_list(r, cx))
-                .child(self.inspector(r, cx)),
-        )
+        panel
+            .child(tabs)
+            .when_some(r.lookup, |panel, mode| {
+                panel.child(self.lookup_bar(r, mode, cx))
+            })
+            .child(
+                row()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(if self.compact { 10. } else { 16. }))
+                    .child(self.record_list(r, cx))
+                    .child(self.inspector(r, cx)),
+            )
     }
 
     fn record_list(&self, r: &Review, cx: &mut Context<Self>) -> Div {
@@ -516,30 +544,34 @@ impl Desk {
                     .border_color(rgb(LINE))
                     .child(
                         text(
-                            format!("{}–{}  /  {} 条", number(first), number(end), number(total)),
+                            format!(
+                                "列表  {} / {} 条",
+                                number(if total == 0 { 0 } else { r.position() + 1 }),
+                                number(total)
+                            ),
                             13.,
                             MUTED,
                         )
+                        .id("list-position")
                         .ml(px(6.))
                         .truncate()
-                        .flex_1(),
+                        .flex_1()
+                        .tooltip(tip(format!(
+                            "当前分类的列表序号，本页第 {}–{} 条",
+                            number(first),
+                            number(end)
+                        ))),
                     )
-                    .when(total > 0, |d| {
-                        d.child(
-                            ghost("jump").child("跳转").on_click(
-                                cx.listener(|app, _, w, cx| app.open_lookup(false, w, cx)),
-                            ),
-                        )
+                    .when(total > 0 && r.lookup != Some(Mode::Ordinal), |d| {
+                        d.child(ghost("jump").child("跳转").on_click(
+                            cx.listener(|app, _, w, cx| app.open_lookup(Mode::Ordinal, w, cx)),
+                        ))
                     })
                     .child(
                         symbol("first", i::CHEVRONS_LEFT, "回到首页")
                             .opacity(if prev { 1. } else { 0.3 })
                             .when(prev, |b| {
-                                b.on_click(cx.listener(|app, _, _, cx| {
-                                    if let Some(r) = &app.review {
-                                        app.fetch(r.kind, 0, false, cx)
-                                    }
-                                }))
+                                b.on_click(cx.listener(|app, _, _, cx| app.fetch(0, false, cx)))
                             }),
                     )
                     .child(
@@ -607,6 +639,7 @@ impl Desk {
             )
             .tooltip(tip(format!("{key}   ·   {summary}")))
             .on_click(cx.listener(move |view, _, w, cx| {
+                view.cancel_navigation();
                 if let Some(r) = &mut view.review
                     && index < r.rows.len()
                 {
@@ -633,7 +666,7 @@ impl Desk {
                 .items_center()
                 .gap(px(12.))
                 .child(icon(i::LIST_CHECKS, 30.).text_color(rgb(MUTED)))
-                .child(text("从左侧选择一条记录查看详情", 14., MUTED));
+                .child(text("该分类没有可查看的记录", 14., MUTED));
         };
         let only = change.kind == Kind::Changed && r.changed_only;
         let count = if only {
@@ -763,11 +796,11 @@ impl Desk {
                         .flex_1(),
                 )
                 .child(
-                    symbol("row-up", i::ARROW_UP, "上一条记录   ↑")
+                    symbol("row-up", i::ARROW_UP, "上一条列表记录   ↑")
                         .on_click(cx.listener(|app, _, _, cx| app.move_row(false, false, cx))),
                 )
                 .child(
-                    symbol("row-down", i::ARROW_DOWN, "下一条记录   ↓")
+                    symbol("row-down", i::ARROW_DOWN, "下一条列表记录   ↓")
                         .on_click(cx.listener(|app, _, _, cx| app.move_row(true, false, cx))),
                 ),
         )
@@ -855,6 +888,40 @@ mod tests {
         let comparison = reconcile::compare(&options, &AtomicBool::new(false), |_| {}).unwrap();
         let page = comparison.page(None, 0, 3).unwrap();
         Review::new(Arc::new(comparison), page, Duration::ZERO)
+    }
+
+    #[test]
+    fn local_hits_keep_the_loaded_page_and_external_hits_fetch_the_target_page() {
+        use super::super::work::{Navigation, Output};
+        let r = sample_review();
+        let find = |term: &str, backwards| {
+            Navigation::Find {
+                values: vec![term.into()],
+                backwards,
+            }
+            .resolve(&r.comparison, None, 0, 0..3, &AtomicBool::new(false))
+            .unwrap()
+        };
+        let Output::Located { index, hits } = find("SO-240108", false) else {
+            panic!("expected an in-page result")
+        };
+        assert_eq!(index, 0);
+        assert_eq!(hits, 0..1);
+        let Output::Page {
+            index, hits, rows, ..
+        } = find("SO-240112", true)
+        else {
+            panic!("expected another page")
+        };
+        assert_eq!(index, 5);
+        assert_eq!(hits, Some(3..6));
+        assert_eq!(rows[index].right.as_ref().unwrap().record, 10);
+        assert!(matches!(find("SO-240000", false), Output::NoMatch));
+        assert!(
+            Navigation::Hit(5)
+                .resolve(&r.comparison, None, 0, 0..3, &AtomicBool::new(true))
+                .is_err()
+        );
     }
 
     #[test]

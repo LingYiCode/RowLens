@@ -62,6 +62,8 @@ pub(super) fn listen(root: Stateful<Div>, cx: &mut Context<Desk>) -> Stateful<Di
     root.on_action(cx.listener(|this, _: &Close, window, cx| {
         if this.dialog.is_some() {
             this.dismiss(window, cx);
+        } else if this.lookup_mode().is_some() && !this.native_dialog {
+            this.close_lookup(window, cx);
         } else if !this.native_dialog {
             window.remove_window();
         }

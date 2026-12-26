@@ -9,6 +9,7 @@ mod menu;
 mod review;
 mod scroll;
 mod setup;
+mod smoke;
 mod style;
 mod work;
 
@@ -135,6 +136,7 @@ struct Desk {
     font: Option<&'static str>,
     // Keep the worker ahead of any borrowed temporary directory at drop.
     job: Option<Job>,
+    pending_navigation: Option<work::Navigation>,
     sample: Option<TempDir>,
     sources: [Option<Source>; 2],
     order: key_model::KeyOrder,
@@ -181,6 +183,7 @@ impl Desk {
             smoke: None,
             font,
             job: None,
+            pending_navigation: None,
             sample: None,
             sources: [None, None],
             order: key_model::KeyOrder::default(),
@@ -208,100 +211,6 @@ impl Desk {
             transition: None,
             scroll_drag: None,
         }
-    }
-
-    // Only advance after a real GPUI frame paints the selected row. Exercise
-    // the filtered index, keyboard navigation and lookup on the same fixture.
-    fn smoke_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.job.is_some() {
-            return;
-        }
-        let Some((step, complete)) = &mut self.smoke else {
-            return;
-        };
-        if *step < 2 && self.dialog.is_none() {
-            let setup_step = *step;
-            *step += 1;
-            if !self.smoke_keys(setup_step, w, cx) {
-                eprintln!("桌面选键自检未通过，步骤 {setup_step}");
-                cx.quit();
-            }
-            return;
-        }
-        let Some(r) = &self.review else {
-            if let Some(Dialog::Error(message)) = &self.dialog {
-                eprintln!("{message}");
-            }
-            cx.quit();
-            return;
-        };
-        if !r.painted.get() || self.dialog.is_some() {
-            cx.quit();
-            return;
-        }
-        match *step - 2 {
-            0 if r.comparison.summary.total_differences() == 14 && r.rows.len() == 14 => {
-                *step += 1;
-                self.review_key("2", false, w, cx);
-            }
-            1 if r.kind == Some(reconcile::Kind::Changed) && r.rows.len() == 6 => {
-                *step += 1;
-                self.review_key("down", false, w, cx);
-            }
-            2 if r.selected == 1 && r.current().is_some_and(|d| !d.changed.is_empty()) => {
-                *step += 1;
-                self.search(vec!["SO-240118".into(), "01".into()], cx);
-            }
-            3 if r.selected == 3
-                && r.field_values(0) == [Some("SO-240118"), Some("SO-240118")]
-                && r.field_values(2) == [Some("折叠阅读灯"), Some("折叠阅读灯")] =>
-            {
-                complete.set(true);
-                cx.quit();
-            }
-            _ => {
-                eprintln!(
-                    "桌面自检未通过，步骤 {}，当前选择第 {} 条",
-                    step,
-                    r.selected + 1
-                );
-                cx.quit();
-            }
-        }
-    }
-
-    // Exercise GPUI's marked text and real focus handles before continuing
-    // with the demo. A separate frame paints the duplicate warnings.
-    fn smoke_keys(&mut self, step: u8, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        use gpui::EntityInputHandler;
-        if step == 0 {
-            self.setup_key("f", true, false, w, cx);
-            self.replace_and_mark_text_in_range(None, "明细", None, w, cx);
-            self.setup_key("enter", true, false, w, cx);
-            self.setup_key("enter", false, false, w, cx);
-            if self.job.is_some() || self.order.indices() != [0, 1] {
-                return false;
-            }
-            self.replace_text_in_range(None, "明细", w, cx);
-            self.setup_key("enter", false, false, w, cx);
-            return self.columns.current() == Some(1) && self.order.indices() == [0];
-        }
-        if self.checks.iter().any(|s| s.groups != 2) || !self.column_query.focus.is_focused(w) {
-            return false;
-        }
-        self.setup_key("enter", false, false, w, cx);
-        self.setup_key("escape", false, false, w, cx);
-        self.setup_key("f6", false, false, w, cx);
-        self.setup_key("up", false, true, w, cx);
-        if self.order.indices() != [1, 0] || self.columns.current() != Some(1) {
-            return false;
-        }
-        self.setup_key("down", false, true, w, cx);
-        if self.order.indices() != [0, 1] {
-            return false;
-        }
-        self.setup_key("enter", true, false, w, cx);
-        self.job.is_some()
     }
 
     fn begin_transition(&mut self) {
@@ -375,16 +284,20 @@ impl Desk {
                 self.modal_focus.focus(window, cx);
                 window.focus_next(cx);
             }
-        } else if matches!(self.dialog, Some(Dialog::Lookup(_)))
-            && self.query.focus.is_focused(window)
-        {
-            self.lookup_key(key, cmd, stroke.modifiers.shift, window, cx);
         } else if self.dialog.is_some() {
             self.dialog_key(key, cmd, window, cx);
-        } else if self.job.is_some() {
+        } else if self.blocking_job() {
             if key == "escape" {
                 self.cancel(cx);
             }
+        } else if self.review.is_some()
+            && (key == "f3"
+                || self.lookup_mode().is_some()
+                    && (key == "escape"
+                        || self.query.focus.is_focused(window)
+                        || key == "enter" && self.focus.is_focused(window)))
+        {
+            self.lookup_key(key, cmd, stroke.modifiers.shift, window, cx);
         } else if key == "f1" || (key == "?" && !self.column_query.focus.is_focused(window)) {
             self.show_dialog(Dialog::Shortcuts, window, cx);
         } else if cmd && key == "n" {
@@ -535,14 +448,12 @@ impl Render for Desk {
             self.order_active = self.order_focus.is_focused(window);
         }
         if self.dialog.is_some() {
-            if !self.query.focus.is_focused(window)
-                && !self.modal_focus.contains_focused(window, cx)
-            {
+            if !self.modal_focus.contains_focused(window, cx) {
                 self.modal_focus.focus(window, cx);
             }
         } else if window.focused(cx).is_none()
             || self.modal_focus.contains_focused(window, cx)
-            || self.query.focus.is_focused(window)
+            || self.query.focus.is_focused(window) && self.lookup_mode().is_none()
             || ((self.job.is_some() || self.review.is_some() || self.headers().is_empty())
                 && (self.column_query.focus.is_focused(window)
                     || self.order_focus.is_focused(window)))

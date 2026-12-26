@@ -1,0 +1,139 @@
+//! Exercise the built-in CSV demo across real GPUI frames, including keyboard
+//! navigation, IME composition and superseded searches on each native OS.
+use super::{Desk, dialogs::Dialog, lookup::Mode};
+use gpui::{Context, EntityInputHandler, Window};
+use reconcile::Kind;
+
+impl Desk {
+    pub(super) fn smoke_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.job.is_some() {
+            return;
+        }
+        let Some((step, complete)) = &mut self.smoke else {
+            return;
+        };
+        let current = *step;
+        *step += 1;
+        if let Some(Dialog::Error(message)) = &self.dialog {
+            eprintln!("{message}");
+            cx.quit();
+            return;
+        }
+        if current < 2 {
+            if !self.smoke_keys(current, w, cx) {
+                eprintln!("桌面选键自检未通过，步骤 {current}");
+                cx.quit();
+            }
+            return;
+        }
+        let Some(r) = &self.review else {
+            cx.quit();
+            return;
+        };
+        if !r.painted.get() || self.dialog.is_some() {
+            cx.quit();
+            return;
+        }
+        let source = r
+            .current()
+            .and_then(|d| d.right.as_ref())
+            .map(|row| row.record);
+        match current {
+            2 if r.comparison.summary.total_differences() == 14 && r.rows.len() == 14 => {
+                self.review_key("2", false, w, cx)
+            }
+            3 if r.kind == Some(Kind::Changed) && r.rows.len() == 6 => {
+                self.review_key("down", false, w, cx)
+            }
+            4 if r.selected == 1 && r.current().is_some_and(|d| !d.changed.is_empty()) => {
+                self.open_lookup(Mode::Key, w, cx);
+                self.replace_and_mark_text_in_range(None, "明细", None, w, cx);
+                self.lookup_key("enter", false, false, w, cx);
+                if self.job.is_some() {
+                    cx.quit();
+                    return;
+                }
+                self.replace_text_in_range(None, "SO-240118\t01", w, cx);
+                self.lookup_key("enter", false, false, w, cx);
+            }
+            5 if r.selected == 3
+                && r.field_values(0) == [Some("SO-240118"), Some("SO-240118")]
+                && r.field_values(2) == [Some("折叠阅读灯"), Some("折叠阅读灯")] =>
+            {
+                self.filter(None, cx)
+            }
+            6 if r.selected == 8 && r.hits == Some(8..9) => {
+                // Issue both requests before polling either. A stale search
+                // would land on record #8 instead of the requested #10.
+                self.smoke_query(Mode::Key, "SO-240112", w, cx);
+                self.smoke_query(Mode::Ordinal, "6", w, cx);
+            }
+            7 if r.selected == 5 && source == Some(10) && r.hits.is_none() => {
+                self.smoke_query(Mode::Key, "SO-240112", w, cx);
+            }
+            8 if r.selected == 3 && r.hits == Some(3..6) && self.query.focus.is_focused(w) => {
+                self.lookup_key("f3", false, true, w, cx);
+                if self.job.is_some() {
+                    cx.quit();
+                }
+            }
+            9 if source == Some(10) && r.selected == 5 => self.filter(Some(Kind::Conflict), cx),
+            10 if source == Some(10) && r.selected == 2 && r.hits == Some(0..3) => {
+                self.filter(None, cx)
+            }
+            11 if source == Some(10) && r.selected == 5 && r.hits == Some(3..6) => {
+                self.smoke_query(Mode::Key, "missing", w, cx);
+            }
+            12 if source == Some(10) && r.hits == Some(0..0) && self.query.focus.is_focused(w) => {
+                complete.set(true);
+                cx.quit();
+            }
+            _ => {
+                eprintln!(
+                    "桌面自检未通过，步骤 {current}，当前选择第 {} 条",
+                    r.position() + 1
+                );
+                cx.quit();
+            }
+        }
+    }
+
+    fn smoke_query(&mut self, mode: Mode, query: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_lookup(mode, w, cx);
+        self.replace_text_in_range(None, query, w, cx);
+        self.lookup_key("enter", false, false, w, cx);
+    }
+
+    // Exercise GPUI's marked text and real focus handles before continuing
+    // with the demo. A separate frame paints the duplicate warnings.
+    fn smoke_keys(&mut self, step: u8, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if step == 0 {
+            self.setup_key("f", true, false, w, cx);
+            self.replace_and_mark_text_in_range(None, "明细", None, w, cx);
+            self.setup_key("enter", true, false, w, cx);
+            self.setup_key("enter", false, false, w, cx);
+            if self.job.is_some() || self.order.indices() != [0, 1] {
+                return false;
+            }
+            self.replace_text_in_range(None, "明细", w, cx);
+            self.setup_key("enter", false, false, w, cx);
+            return self.columns.current() == Some(1) && self.order.indices() == [0];
+        }
+        if self.checks.iter().any(|s| s.groups != 2) || !self.column_query.focus.is_focused(w) {
+            return false;
+        }
+        self.setup_key("enter", false, false, w, cx);
+        self.setup_key("escape", false, false, w, cx);
+        self.setup_key("f6", false, false, w, cx);
+        self.setup_key("up", false, true, w, cx);
+        if self.order.indices() != [1, 0] || self.columns.current() != Some(1) {
+            return false;
+        }
+        self.setup_key("down", false, true, w, cx);
+        if self.order.indices() != [0, 1] {
+            return false;
+        }
+        self.setup_key("enter", true, false, w, cx);
+        self.job.is_some()
+    }
+}

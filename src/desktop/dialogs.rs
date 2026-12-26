@@ -10,7 +10,6 @@ use super::{
 
 pub(super) enum Dialog {
     Error(String),
-    Lookup(bool),
     Preferences,
     Shortcuts,
     Delimiter(usize),
@@ -32,9 +31,6 @@ impl Desk {
     pub(super) fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.native_dialog {
             return;
-        }
-        if matches!(self.dialog, Some(Dialog::Lookup(_))) {
-            self.query = super::lookup::Query::new(self.query.focus.clone());
         }
         self.dialog = None;
         self.focus.focus(w, cx);
@@ -135,7 +131,6 @@ impl Desk {
 
     pub(super) fn dialog_view(&self, dialog: &Dialog, cx: &mut Context<Self>) -> Div {
         let (heading, content) = match dialog {
-            Dialog::Lookup(by_key) => ("定位差异", self.lookup_panel(*by_key, cx)),
             Dialog::Shortcuts => ("快捷键", self.shortcuts()),
             Dialog::Preferences => ("偏好设置", self.preferences(cx)),
             Dialog::Error(message) => (
@@ -230,20 +225,21 @@ impl Desk {
             ("切换匹配顺序面板", "F6".to_owned()),
             ("调整顺序或移除选中列", "Shift + ↑ ↓   /   Del".to_owned()),
             ("开始对账", format!("{cmd} + Enter")),
-            ("查找匹配键或按序号跳转", format!("{cmd} + F / G")),
+            ("查找匹配键或按列表序号跳转", format!("{cmd} + F / G")),
+            ("查找下一条或上一条", "F3  /  Shift + F3".to_owned()),
             ("切换差异分类", "1  –  5".to_owned()),
             ("切换记录", "↑  ↓".to_owned()),
             ("上一页或下一页", "Page Up / Down".to_owned()),
             ("复制所选匹配键", format!("{cmd} + C")),
             ("导出结果", format!("{cmd} + E")),
             ("新建对账", format!("{cmd} + N")),
-            ("关闭弹窗、取消处理或调整对账", "Esc".to_owned()),
+            ("关闭查找或弹窗、取消处理、调整对账", "Esc".to_owned()),
         ];
         col()
             .gap(px(3.))
             .children(entries.into_iter().map(|(name, key)| {
                 row()
-                    .h(px(if self.compact { 23. } else { 27. }))
+                    .h(px(if self.compact { 22. } else { 26. }))
                     .flex_none()
                     .justify_between()
                     .child(text(name, 14., TEXT))

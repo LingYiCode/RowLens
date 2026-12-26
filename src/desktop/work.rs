@@ -3,6 +3,7 @@ use super::{Desk, icons as i, review::Review, setup::Source, style::*};
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, relative, rgb};
 use reconcile::{Comparison, Difference, Kind, Options, Phase, Progress};
 use std::{
+    ops::Range,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -19,7 +20,84 @@ pub(super) enum TaskType {
     Preview,
     Compare,
     Fetch,
+    Search,
     Export,
+}
+
+/// Only one worker and the most recent waiting navigation can hold state.
+/// Superseding a seek never blocks the event thread or spawns a second reader.
+pub(super) enum Navigation {
+    Page {
+        target: u64,
+        first: bool,
+    },
+    Filter {
+        kind: Option<Kind>,
+        query: Option<Vec<String>>,
+    },
+    Find {
+        values: Vec<String>,
+        backwards: bool,
+    },
+    Hit(u64),
+}
+
+impl Navigation {
+    fn mode(&self) -> TaskType {
+        match self {
+            Self::Find { .. } | Self::Hit(_) => TaskType::Search,
+            _ => TaskType::Fetch,
+        }
+    }
+
+    fn local_target(&self) -> Option<u64> {
+        match self {
+            Self::Page { target, .. } | Self::Hit(target) => Some(*target),
+            _ => None,
+        }
+    }
+
+    pub(super) fn resolve(
+        self,
+        comparison: &Comparison,
+        kind: Option<Kind>,
+        current: u64,
+        visible: Range<u64>,
+        stop: &AtomicBool,
+    ) -> anyhow::Result<Output> {
+        match self {
+            Self::Page { target, first } => load_page(comparison, kind, target, first, None, stop),
+            Self::Hit(target) => load_page(comparison, kind, target, false, None, stop),
+            Self::Filter {
+                kind: new_kind,
+                query,
+            } => {
+                let target = comparison
+                    .map_position(kind, current, new_kind)?
+                    .unwrap_or(0);
+                let hits = match query {
+                    Some(values) if !stop.load(Ordering::Relaxed) => {
+                        Some(comparison.find_key(new_kind, &values)?.unwrap_or(0..0))
+                    }
+                    _ => None,
+                };
+                load_page(comparison, new_kind, target, false, hits, stop)
+            }
+            Self::Find { values, backwards } => {
+                let Some(hits) = comparison.find_key(kind, &values)? else {
+                    return Ok(Output::NoMatch);
+                };
+                let target = if backwards { hits.end - 1 } else { hits.start };
+                if visible.contains(&target) {
+                    return Ok(Output::Located {
+                        index: (target - visible.start) as usize,
+                        hits,
+                    });
+                }
+                load_page(comparison, kind, target, false, Some(hits), stop)
+            }
+        }
+    }
 }
 
 pub(super) enum Output {
@@ -30,7 +108,11 @@ pub(super) enum Output {
         kind: Option<Kind>,
         offset: u64,
         index: usize,
-        hits: Option<u64>,
+        hits: Option<Range<u64>>,
+    },
+    Located {
+        index: usize,
+        hits: Range<u64>,
     },
     NoMatch,
     Export(PathBuf),
@@ -150,6 +232,15 @@ impl Desk {
             });
         let stopped = job.stop.load(Ordering::Relaxed);
         let took = job.since.elapsed();
+        if stopped && matches!(job.mode, TaskType::Fetch | TaskType::Search) {
+            // Even a completed read can arrive after a newer query, category,
+            // row click or jump. Discard the entire result, including errors.
+            if let Some(next) = self.pending_navigation.take() {
+                self.navigate(next, cx);
+            }
+            cx.notify();
+            return false;
+        }
         let exporting = job.mode == TaskType::Export;
         drop(job);
         match result {
@@ -185,22 +276,26 @@ impl Desk {
                 hits,
             }) => {
                 if let Some(r) = &mut self.review {
+                    // A filter read may finish after the user edits or closes
+                    // the query. In that case only the page remains relevant.
+                    let accept_hits = r.kind == kind || r.hits.is_some();
                     r.set_page(rows, kind, offset, index);
-                }
-                if let Some(count) = hits {
-                    self.notice(
-                        i::SEARCH,
-                        format!(
-                            "找到 {} 条，已定位到第 {} 条差异",
-                            number(count),
-                            number(offset + index as u64 + 1)
-                        ),
-                        None,
-                        cx,
-                    );
+                    if accept_hits && hits.is_some() {
+                        r.hits = hits;
+                    }
                 }
             }
-            Ok(Output::NoMatch) => self.notice(i::SEARCH, "当前分类中没有匹配的差异", None, cx),
+            Ok(Output::Located { index, hits }) => {
+                if let Some(r) = &mut self.review {
+                    r.hits = Some(hits);
+                    r.select(index);
+                }
+            }
+            Ok(Output::NoMatch) => {
+                if let Some(r) = &mut self.review {
+                    r.hits = Some(0..0);
+                }
+            }
         }
         cx.notify();
         false
@@ -224,45 +319,77 @@ impl Desk {
         });
     }
 
-    pub(super) fn fetch(
-        &mut self,
-        kind: Option<Kind>,
-        target: u64,
-        page_start: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(r) = &mut self.review else { return };
-        if self.job.is_some() {
+    pub(super) fn blocking_job(&self) -> bool {
+        self.job
+            .as_ref()
+            .is_some_and(|j| !matches!(j.mode, TaskType::Fetch | TaskType::Search))
+    }
+
+    pub(super) fn searching(&self) -> bool {
+        self.pending_navigation
+            .as_ref()
+            .is_some_and(|q| q.mode() == TaskType::Search)
+            || self
+                .job
+                .as_ref()
+                .is_some_and(|j| j.mode == TaskType::Search && !j.stop.load(Ordering::Relaxed))
+    }
+
+    pub(super) fn cancel_navigation(&mut self) {
+        self.pending_navigation = None;
+        if let Some(job) = &self.job
+            && matches!(job.mode, TaskType::Fetch | TaskType::Search)
+        {
+            job.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn navigate(&mut self, request: Navigation, cx: &mut Context<Self>) {
+        if self.blocking_job() || self.native_dialog {
             return;
         }
-        if r.kind == kind && (r.offset..r.offset + r.rows.len() as u64).contains(&target) {
-            r.select((target - r.offset) as usize);
+        self.cancel_navigation();
+        let Some(r) = &mut self.review else {
+            return;
+        };
+        let kind = r.kind;
+        let visible = r.offset..r.offset + r.rows.len() as u64;
+        if let Some(target) = request.local_target()
+            && visible.contains(&target)
+        {
+            r.select((target - visible.start) as usize);
+            cx.notify();
+            return;
+        }
+        if let Navigation::Filter { kind: to, .. } = request
+            && to == kind
+        {
+            cx.notify();
+            return;
+        }
+        if self.job.is_some() {
+            self.pending_navigation = Some(request);
             cx.notify();
             return;
         }
         let comparison = r.comparison.clone();
-        self.launch(TaskType::Fetch, cx, move |stop, _| {
-            load_page(&comparison, kind, target, page_start, None, stop)
+        let current = r.position();
+        self.launch(request.mode(), cx, move |stop, _| {
+            request.resolve(&comparison, kind, current, visible, stop)
         });
     }
 
-    pub(super) fn search(&mut self, values: Vec<String>, cx: &mut Context<Self>) {
-        let Some(r) = &self.review else { return };
-        let comparison = r.comparison.clone();
-        let kind = r.kind;
-        self.launch(TaskType::Fetch, cx, move |stop, _| {
-            let Some(range) = comparison.find_key(kind, &values)? else {
-                return Ok(Output::NoMatch);
-            };
-            load_page(
-                &comparison,
-                kind,
-                range.start,
-                false,
-                Some(range.end - range.start),
-                stop,
-            )
-        });
+    pub(super) fn fetch(&mut self, target: u64, first: bool, cx: &mut Context<Self>) {
+        self.navigate(Navigation::Page { target, first }, cx);
+    }
+
+    pub(super) fn filter(&mut self, kind: Option<Kind>, cx: &mut Context<Self>) {
+        let query = self
+            .review
+            .as_ref()
+            .filter(|r| r.hits.is_some())
+            .and_then(|r| super::lookup::key_parts(&self.query.value, r.comparison.keys.len()));
+        self.navigate(Navigation::Filter { kind, query }, cx);
     }
 
     pub(super) fn progress_view(&self, job: &Job, cx: &mut Context<Self>) -> Div {
@@ -368,7 +495,7 @@ fn load_page(
     kind: Option<Kind>,
     target: u64,
     page_start: bool,
-    hits: Option<u64>,
+    hits: Option<Range<u64>>,
     stop: &AtomicBool,
 ) -> anyhow::Result<Output> {
     let (offset, rows) = page_containing(target, |start, limit| {
