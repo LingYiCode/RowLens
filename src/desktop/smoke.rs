@@ -64,15 +64,17 @@ impl Desk {
         }
         if current >= 28 {
             let complete = complete.clone();
-            let ok = if current > 32 {
+            let ok = if current > 37 {
+                self.smoke_rules(current, w, cx)
+            } else if current > 32 {
                 self.smoke_reading(current, w, cx)
             } else {
                 self.smoke_scope(current, w, cx)
             };
             if !ok {
-                eprintln!("桌面对比范围或读取格式自检未通过，步骤 {current}");
+                eprintln!("桌面对比范围、读取格式或规则自检未通过，步骤 {current}");
                 cx.quit();
-            } else if current == 38 {
+            } else if current == 44 {
                 complete.set(true);
                 cx.quit();
             }
@@ -421,20 +423,88 @@ impl Desk {
                 if self.job.is_some() || self.dialog.is_some() || self.order.indices() != [0, 1] {
                     return false;
                 }
+                let (Some(dir), Ok(rule)) = (&self.sample, self.current_rule()) else {
+                    return false;
+                };
+                if rule.save(&dir.path().join("demo.rowlens.json")).is_err() {
+                    return false;
+                }
                 self.setup_key("f8", false, false, w, cx);
                 for key in ["right", "down", "enter"] {
                     self.read_key(key, false, w, cx);
                 }
                 self.job.is_some()
             }
-            38 => {
-                self.dialog.is_none()
-                    && self.projection.is_none()
-                    && self.order.indices().is_empty()
-                    && self.header_error.is_some()
-                    && self.sources[1]
-                        .as_ref()
-                        .is_some_and(|s| s.input.delimiter == Some(b'\t'))
+            _ => false,
+        }
+    }
+
+    // Load a rule against a deliberately broken setup, inspect the retained
+    // draft, cancel it once, then apply it and verify the two original keys.
+    fn smoke_rules(&mut self, step: u8, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(dir) = &self.sample else {
+            return false;
+        };
+        let path = dir.path().join("demo.rowlens.json");
+        let unchanged = self.projection.is_none()
+            && self.order.indices().is_empty()
+            && self.header_error.is_some()
+            && self.sources[1]
+                .as_ref()
+                .is_some_and(|s| s.input.delimiter == Some(b'\t'));
+        let checked =
+            matches!(&self.dialog, Some(Dialog::Rule(d)) if d.checked.is_some() && d.same_headers);
+        match step {
+            38 if self.dialog.is_none() && unchanged => {
+                self.place_files(0, vec![path], cx);
+                self.job.is_some()
+            }
+            39 if checked && unchanged => {
+                self.view_rule_scope(w, cx);
+                self.scope_readonly() && self.scope_editor.is_some()
+            }
+            40 => {
+                self.scope_key("1", true, false, w, cx);
+                self.scope_key("delete", false, false, w, cx);
+                if !self.scope_editor.as_ref().is_some_and(|e| {
+                    e.category == Category::Keys && e.rows.len() == 2 && !e.draft.can_undo()
+                }) {
+                    return false;
+                }
+                self.scope_key("3", true, false, w, cx);
+                if !self
+                    .scope_editor
+                    .as_ref()
+                    .is_some_and(|e| e.rows.len() == 2)
+                {
+                    return false;
+                }
+                self.scope_key("escape", false, false, w, cx);
+                self.rule_parent.is_none()
+            }
+            41 if checked && unchanged && self.rule_scope_focus.is_focused(w) => {
+                self.dismiss(w, cx);
+                self.load_rule(path, cx);
+                self.job.is_some()
+            }
+            42 if checked && unchanged => {
+                self.confirm_rule(w, cx);
+                self.projection.is_some()
+                    && self.order.indices() == [0, 1]
+                    && self.source_name(1, 2) == "城市"
+                    && self.ready_to_compare()
+            }
+            43 => {
+                self.offer_save_rule(w, cx);
+                self.view_rule_scope(w, cx);
+                self.scope_editor
+                    .as_ref()
+                    .is_some_and(|e| e.draft.pairs == 6)
+            }
+            44 => {
+                self.scope_key("enter", true, false, w, cx);
+                matches!(self.dialog, Some(Dialog::SaveRule(_)))
+                    && self.rule_scope_focus.is_focused(w)
             }
             _ => false,
         }
