@@ -18,11 +18,18 @@ export interface Difference {
   changed: number[];
   issue: string;
 }
+export interface ColumnScope {
+  pairs: { left: string; right: string }[];
+  ignored_left: string[];
+  ignored_right: string[];
+  keys: string[];
+}
 export interface Report {
   version: 1;
   headers: string[];
   keys: string[];
   scope: Scope;
+  column_scope?: ColumnScope;
   summary: {
     left_rows: number;
     right_rows: number;
@@ -40,14 +47,69 @@ export interface Report {
 export const PAGE_SIZE = 50;
 export const FIELD_PAGE_SIZE = 64;
 
+// An invalid pairing could make an amount appear to belong to the wrong
+// field. Reject it rather than silently falling back to identical names.
+function validScope({ headers, keys }: Report, scope: ColumnScope) {
+  if (!Array.isArray(scope?.pairs) || !scope.pairs.length || scope.pairs.length !== headers.length ||
+      !Array.isArray(scope.ignored_left) || !Array.isArray(scope.ignored_right) ||
+      !Array.isArray(scope.keys) || !keys.length || scope.keys.length !== keys.length) return false;
+  const left = new Set<string>();
+  const right = new Set<string>();
+  function insert(side: Set<string>, name: string) {
+    if (typeof name !== "string" || side.has(name)) return false;
+    side.add(name);
+    return true;
+  }
+  return scope.pairs.every((pair, i) => pair?.left === headers[i] &&
+    insert(left, pair.left) && insert(right, pair.right)) &&
+    new Set(keys).size === keys.length &&
+    keys.every((key, i) => key === scope.keys[i] && left.has(key)) &&
+    scope.ignored_left.every(name => insert(left, name)) &&
+    scope.ignored_right.every(name => insert(right, name));
+}
+
 export function parseReport(json: string): Report {
   const result = JSON.parse(json) as Report;
   if (result?.version !== 1 || !Array.isArray(result.rows) ||
       !Array.isArray(result.keys) || !Array.isArray(result.headers) ||
-      !result.summary || (result.scope !== null && !kinds.includes(result.scope))) {
+      !result.summary || (result.scope !== null && !kinds.includes(result.scope)) ||
+      (result.column_scope !== undefined && !validScope(result, result.column_scope))) {
     throw new Error("报告版本不兼容，请使用新版行鉴重新导出。");
   }
   return result;
+}
+
+export function renamedField(report: Report, index: number) {
+  const pair = report.column_scope?.pairs[index];
+  return pair && pair.left !== pair.right ? pair.right : undefined;
+}
+
+export type ColumnView = "pairs" | "keys" | "renamed" | "ignored";
+
+// These are names, never source values. Retain a single page while scanning
+// in the order recorded by the comparison (key order may differ from A).
+export function scopePage(scope: ColumnScope, view: ColumnView, query: string, start: number) {
+  const term = query.trim().toLowerCase();
+  const rows: { left?: string; right?: string; key?: number }[] = [];
+  const keys = new Map(scope.keys.map((name, i) => [name, i + 1]));
+  let count = 0;
+  function add(left?: string, right?: string) {
+    if (term && !left?.toLowerCase().includes(term) && !right?.toLowerCase().includes(term)) return;
+    if (count++ < start || rows.length >= FIELD_PAGE_SIZE) return;
+    rows.push({ left, right, key: left === undefined ? undefined : keys.get(left) });
+  }
+  if (view === "keys") {
+    const matches = new Map(scope.pairs.map(pair => [pair.left, pair.right]));
+    for (const key of scope.keys) add(key, matches.get(key));
+  } else if (view === "ignored") {
+    for (const name of scope.ignored_left) add(name);
+    for (const name of scope.ignored_right) add(undefined, name);
+  } else {
+    for (const { left, right } of scope.pairs) {
+      if (view === "pairs" || left !== right) add(left, right);
+    }
+  }
+  return { ...pageRange(count, start, FIELD_PAGE_SIZE), count, rows };
 }
 
 export function pageRange(count: number, selected: number, size = PAGE_SIZE) {
@@ -161,7 +223,8 @@ export function fieldPage(
   const size = changes?.length ?? width;
   const term = name.trim().toLowerCase();
   const indexAt = (i: number) => changes ? changes[i]! : i;
-  const matches = (i: number) => columnLabel(report, i).toLowerCase().includes(term);
+  const matches = (i: number) => columnLabel(report, i).toLowerCase().includes(term) ||
+    renamedField(report, i)?.toLowerCase().includes(term);
 
   let count = size;
   let target = anchor ?? start;

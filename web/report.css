@@ -120,6 +120,9 @@ h1 { font-size: 15px; color: var(--text); font-weight: 550; margin-left: 6px; pa
 #appearance-icon .icon { left: 9px; }
 .appearance > .icon { right: 8px; width: 13px; }
 .subtle { gap: 6px; font-size: 13px; padding: 7px 10px; background: var(--canvas); color: var(--text); }
+#scope-open { background: var(--mint); color: var(--new-ink); white-space: nowrap; }
+#scope-count { border-left: 1px solid var(--control); padding-left: 8px; }
+.scope-short { display: none; }
 .square { width: 32px; height: 32px; justify-content: center; flex: none; color: var(--text); }
 .square svg { width: 15px; height: 15px; }
 main { flex: 1; min-height: 0; display: grid; grid-template-columns: clamp(180px, 15vw, 246px) 1fr clamp(400px, 37vw, 760px); }
@@ -253,6 +256,8 @@ th:last-child, td:last-child { padding-right: var(--gap); }
 .value { white-space: pre-wrap; white-space: break-spaces; }
 .absent, .whitespace { color: var(--muted); font-size: 12px; font-weight: 400; }
 .key-symbol svg { width: 13px; margin-right: 5px; }
+.alias { margin-top: 5px; color: var(--jade); font-size: 13px; font-weight: 500; }
+.alias .icon { width: 14px; margin-right: 3px; }
 .no-fields { padding: 24px var(--gap); color: var(--muted); text-align: center; }
 .no-fields button { margin: 10px auto 0; color: var(--jade); }
 .expand { margin: 5px 0 0; color: var(--jade); font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
@@ -267,6 +272,23 @@ dialog { border: none; border-radius: 14px; padding: 0; color: var(--ink); backg
 dialog::backdrop { background: var(--scrim); }
 #sheet { width: 100%; max-width: 100%; max-height: 96%; height: 93%; margin: auto 0 0; border-radius: 18px 18px 0 0; }
 #sheet #inspector { height: 100%; }
+#column-scope[open] {
+  display: flex; flex-direction: column; width: min(94vw, 620px); max-width: 94vw;
+  height: min(92vh, 670px); max-height: 96%; overflow: auto;
+}
+#column-scope header, .scope-tools, .scope-tools .search { display: flex; align-items: center; }
+#column-scope header { justify-content: space-between; padding: 12px var(--gap) 0; }
+#scope-summary { font-size: 13px; color: var(--muted); margin: 4px var(--gap) 0; }
+.scope-tools { gap: 10px; padding: 14px var(--gap); }
+.scope-tools .search { flex: 1; padding-right: 3px; }
+.scope-tools select { height: 36px; padding: 0 9px; font-size: 13px; color: var(--text); background: var(--canvas); border: 1px solid var(--control); }
+.scope-table { flex: 1; overflow: auto; overscroll-behavior: contain; min-height: 100px; }
+.scope-table:focus-visible { outline: 2px solid var(--jade); outline-offset: -2px; }
+.scope-table th:first-child { width: 95px; font-size: 13px; }
+.scope-table .scope-key { color: var(--jade); font-weight: 650; }
+.scope-table .scope-omit { color: var(--amber); }
+#scope-range { margin-right: auto; }
+#scope-hint { font-size: 12px; white-space: nowrap; }
 #difference {
   width: min(94vw, 480px); max-width: 94vw; max-height: 92%; padding: 0 var(--gap) 20px;
   overflow: auto; overflow-wrap: anywhere;
@@ -341,6 +363,8 @@ dialog::backdrop { background: var(--scrim); }
   .footer { min-height: 48px; }
 }
 @media (max-width: 840px) {
+  .scoped .wide-label, .scoped .privacy, #scope-count { display: none; }
+  #scope-open { margin-left: auto; }
   .narrow { display: flex; }
   main { grid-template-columns: 1fr; }
   .master { border: none; }
@@ -358,6 +382,15 @@ dialog::backdrop { background: var(--scrim); }
   .wide-label, .privacy, .toolbar > div:first-child { display: none; }
   .top { gap: 8px; }
   .appearance { margin-left: auto; border-radius: 9px; background: var(--canvas); }
+  .scoped .appearance { margin-left: 0; }
+  .scoped strong span, #scope-open svg { display: none; }
+  #scope-open { padding-inline: 8px; }
+  #column-scope header { padding-top: 5px; }
+  #scope-summary { margin-top: 0; font-size: 12px; }
+  .scope-tools { gap: 7px; padding-block: 10px; }
+  .scope-tools select { padding: 0 4px; height: 38px; }
+  .scope-tools .search > .icon { display: none; }
+  .scope-table th:first-child { width: 70px; }
   .appearance select { width: 36px; padding: 0; opacity: 0; }
   .appearance:focus-within { outline: 2px solid var(--jade); }
   .appearance > .icon { display: none; }
@@ -392,6 +425,10 @@ dialog::backdrop { background: var(--scrim); }
   .source-value .value { max-height: 4.5em; }
 }
 @media (max-width: 360px) {
+  .scope-full { display: none; }
+  .scope-short { display: inline; }
+  .scoped.top { gap: 5px; padding-inline: 9px; }
+  .scoped h1 { margin-left: 0; padding-left: 7px; }
   .top strong span { display: none; }
   .searching .search { gap: 2px; }
   .searching .search > .icon { display: none; }

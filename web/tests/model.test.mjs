@@ -2,9 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   cell, clip, columnLabel, createFilter, fieldPage, firstDifference, keyPositions, keyText,
-  pageRange, parseReport,
+  pageRange, parseReport, scopePage,
 } from "../model.ts";
-import { sample } from "./fixture.mjs";
+import { sample, scoped } from "./fixture.mjs";
 import differences from "../../tests/fixtures/field_differences.json" with { type: "json" };
 
 test("reads versioned exports and rejects unknown data versions", () => {
@@ -12,6 +12,52 @@ test("reads versioned exports and rejects unknown data versions", () => {
   assert.deepEqual(parseReport(JSON.stringify(report)), report);
   assert.throws(() => parseReport(JSON.stringify({ ...report, version: 2 })));
   assert.throws(() => parseReport(JSON.stringify({ ...report, scope: "Invalid" })));
+});
+
+test("checks that the column scope matches the projected headers, key order and exclusions", () => {
+  const report = scoped();
+  assert.deepEqual(parseReport(JSON.stringify(report)), report);
+  for (const mutate of [
+    scope => scope.keys.reverse(),
+    scope => scope.pairs.reverse(),
+    scope => { scope.pairs[1].right = scope.pairs[0].right; },
+    scope => scope.ignored_left.push(scope.keys[0]),
+    scope => scope.ignored_right.push(scope.pairs[0].right),
+    scope => scope.ignored_right.push(null),
+    scope => scope.pairs.pop(),
+  ]) {
+    const bad = structuredClone(report);
+    mutate(bad.column_scope);
+    assert.throws(() => parseReport(JSON.stringify(bad)));
+  }
+});
+
+test("finds both names of a renamed column and keeps scope metadata out of record searches", () => {
+  const report = scoped();
+  const scope = report.column_scope;
+  assert.deepEqual(fieldPage(report, report.rows[0], true, 0, "结算").indexes, [5]);
+  assert.deepEqual(fieldPage(report, report.rows[0], false, 0, "订单号").indexes, [0]);
+  assert.deepEqual(scopePage(scope, "keys", "", 0).rows.map(r => [r.left, r.right, r.key]),
+    [["明细编号", "明细编号", 1], ["订单号", "订单编号", 2]]);
+  assert.equal(scopePage(scope, "renamed", "", 0).count, 2);
+  assert.equal(scopePage(scope, "pairs", "结算单价", 0).rows[0].left, "单价");
+  assert.equal(scopePage(scope, "ignored", "时间", 0).count, 2);
+  for (const name of ["原表", "审核人", "结算单价", "更新时间"]) {
+    assert.equal(createFilter(report)(null, name).all, 0);
+  }
+});
+
+test("keeps a bounded column list for the widest report and one-sided exclusions", () => {
+  const { column_scope: scope } = scoped(0, 40);
+  scope.ignored_left = ["审核人"];
+  scope.ignored_right = [];
+  assert.equal(scopePage(scope, "ignored", "", 0).rows[0].right, undefined);
+  const widest = scoped(0, 16384).column_scope;
+  widest.ignored_left = widest.ignored_right = [];
+  const last = scopePage(widest, "pairs", "", 16320);
+  assert.equal(last.rows.length, 64);
+  assert.equal(last.page, 256);
+  assert.equal(last.rows.at(-1).left, "商品属性16384");
 });
 
 test("keeps compound keys in the chosen order and preserves leading zeroes", () => {

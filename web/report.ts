@@ -1,7 +1,7 @@
 import {
-  type Difference, type Kind, type Report, type Scope, type SourceRow,
+  type ColumnScope, type ColumnView, type Difference, type Kind, type Report, type Scope, type SourceRow,
   FIELD_PAGE_SIZE, PAGE_SIZE, cell, clip, columnLabel, createFilter,
-  fieldPage, firstDifference, keyPositions, keyText, kinds, labels, pageRange, parseReport,
+  fieldPage, firstDifference, keyPositions, keyText, kinds, labels, pageRange, parseReport, renamedField, scopePage,
 } from "./model.ts";
 
 const paths = {
@@ -10,6 +10,7 @@ const paths = {
   dark: "M20.6 15A9 9 0 0 1 9 3.4a9 9 0 1 0 11.6 11.6Z",
   search: "M17 17l5 5M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z",
   all: "M6 3h12q3 0 3 3v12q0 3-3 3H6q-3 0-3-3V6q0-3 3-3ZM3 9h18M3 15h18",
+  columns: "M6 4h12q3 0 3 3v10q0 3-3 3H6q-3 0-3-3V7q0-3 3-3ZM9 4v16M15 4v16",
   lock: "M7 10h10q2 0 2 2v7q0 2-2 2H7q-2 0-2-2v-7q0-2 2-2ZM8 10V7a4 4 0 0 1 8 0v3M12 15v2",
   help: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM9.5 9a2.6 2.6 0 1 1 4 2.4c-1 .7-1.5.9-1.5 2.3M12 17h.01",
   close: "m6 6 12 12M18 6 6 18",
@@ -172,6 +173,134 @@ function renderValue(row: SourceRow | null, index: number) {
   return td;
 }
 
+function appendAlias(container: HTMLElement, alias?: string) {
+  if (alias === undefined) return;
+  const line = el("div", "alias");
+  line.append(icon("arrow"), el("span", "sr-only", "新表列名 "));
+  appendText(line, alias, "新表列名原文");
+  container.append(line);
+}
+
+function columnScope(scope: ColumnScope) {
+  const dialog = get<HTMLDialogElement>("#column-scope");
+  const open = button("scope-open");
+  const view = get<HTMLSelectElement>("#scope-view");
+  const search = get<HTMLInputElement>("#scope-query");
+  const table = get(".scope-table");
+  const list = get("#scope-list");
+  const hint = get("#scope-hint");
+  const prev = button("scope-prev");
+  const next = button("scope-next");
+  const renamed = scope.pairs.reduce((n, p) => n + Number(p.left !== p.right), 0);
+  const summary = `保留 ${num(scope.pairs.length)} 对 · 异名 ${num(renamed)} 对 · 排除 A ${num(scope.ignored_left.length)} 列 / B ${num(scope.ignored_right.length)} 列`;
+  text("#scope-summary", summary);
+  text("#scope-count", num(scope.pairs.length) + " 对");
+  open.title = summary + " (Ctrl / ⌘ + Shift + M)";
+  open.hidden = get("#scope-help").hidden = false;
+  get(".top").classList.add("scoped");
+  let composing = false;
+  let offset = 0;
+  let opener: HTMLElement = open;
+
+  function scrollHint() {
+    const bottom = table.scrollHeight - table.clientHeight;
+    hint.hidden = bottom < 2;
+    if (hint.hidden) return;
+    const message = table.scrollTop < 1 ? "↓ 向下滚动" :
+      table.scrollTop >= bottom - 1 ? "↑ 向上滚动" : "↕ 上下滚动";
+    if (hint.textContent !== message) hint.textContent = message;
+  }
+  const resize = new ResizeObserver(scrollHint);
+  resize.observe(table);
+  resize.observe(list);
+  table.onscroll = scrollHint;
+
+  function render(start = 0) {
+    const page = scopePage(scope, view.value as ColumnView, search.value, start);
+    offset = page.start;
+    button("scope-clear").hidden = !search.value;
+    const contents = document.createDocumentFragment();
+    for (const { left, right, key } of page.rows) {
+      const row = el("tr");
+      const excluded = left === undefined || right === undefined;
+      const tag = excluded ? "已排除" : key ? `键 ${num(key)}` : left === right ? "同名" : "异名";
+      const label = el("th", key ? "scope-key" : excluded ? "scope-omit" : "", tag);
+      label.scope = "row";
+      row.append(label);
+      for (const [name, source] of [[left, "原表"], [right, "新表"]] as const) {
+        const cell = el("td");
+        if (name === undefined) cell.append(el("span", "absent", "—"));
+        else appendText(cell, name, source + "列名原文");
+        row.append(cell);
+      }
+      contents.append(row);
+    }
+    if (!page.count) {
+      const empty = el("td", "no-fields", search.value.trim() ? "没有匹配的列名" : "此范围没有列");
+      empty.colSpan = 3;
+      const row = el("tr");
+      row.append(empty);
+      contents.append(row);
+    }
+    list.replaceChildren(contents);
+    table.scrollTop = 0;
+    const count = num(page.count) + " 项";
+    text("#scope-range", page.pages > 1 ? `${num(page.start + 1)}–${num(page.end)} / ${count}` : "共 " + count);
+    const active = document.activeElement;
+    prev.hidden = next.hidden = page.pages <= 1;
+    prev.disabled = page.start === 0;
+    next.disabled = page.end === page.count;
+    if (active === prev && prev.disabled) next.focus();
+    if (active === next && next.disabled) prev.focus();
+  }
+  const clear = () => { search.value = ""; search.focus(); render(); };
+  const close = () => {
+    dialog.close();
+    list.replaceChildren();
+    opener.focus({ preventScroll: true });
+  };
+  open.onclick = () => {
+    opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+      ? document.activeElement : open;
+    view.value = "pairs";
+    search.value = "";
+    render();
+    dialog.showModal();
+    if (!mobile.matches) search.focus();
+  };
+  view.onchange = () => render();
+  prev.onclick = () => render(offset - FIELD_PAGE_SIZE);
+  next.onclick = () => render(offset + FIELD_PAGE_SIZE);
+  button("scope-close").onclick = close;
+  button("scope-clear").onclick = clear;
+  search.addEventListener("compositionstart", () => { composing = true; });
+  search.addEventListener("compositionend", () => { composing = false; render(); });
+  search.oninput = e => {
+    if (!composing && !(e instanceof InputEvent && e.isComposing)) render();
+  };
+  dialog.oncancel = e => {
+    e.preventDefault();
+    if (composing) return;
+    if (search.value) clear();
+    else close();
+  };
+  dialog.onkeydown = e => {
+    if (composing || e.isComposing || e.keyCode === 229 || e.altKey || e.target instanceof HTMLTextAreaElement) return;
+    if (e.ctrlKey || e.metaKey) {
+      if (e.key.toLowerCase() === "f") { e.preventDefault(); search.focus(); search.select(); }
+    } else if (e.target === search && e.key === "Escape" && search.value) {
+      e.preventDefault();
+      clear();
+    } else if (e.target === search && e.key === "Enter") {
+      e.preventDefault();
+      table.focus();
+    } else if (e.target !== view && !table.contains(e.target as Node) && (e.key === "PageDown" || e.key === "PageUp")) {
+      e.preventDefault();
+      (e.key === "PageDown" ? next : prev).click();
+    }
+  };
+}
+
 function start(report: Report) {
   const filter = createFilter(report);
   const keys = keyPositions(report);
@@ -190,6 +319,8 @@ function start(report: Report) {
   const sheet = get<HTMLDialogElement>("#sheet");
   const guide = get<HTMLDialogElement>("#guide");
   const difference = get<HTMLDialogElement>("#difference");
+  const scopeDialog = get<HTMLDialogElement>("#column-scope");
+  if (report.column_scope) columnScope(report.column_scope);
   const nav = get("#filters");
   const categories = new Map<Scope, HTMLButtonElement>();
   let scope = report.scope;
@@ -252,14 +383,15 @@ function start(report: Report) {
     }
   }
 
-  function compareField(label: string, a: string, b: string, trigger: HTMLButtonElement) {
+  function compareField(index: number, a: string, b: string, trigger: HTMLButtonElement) {
     const change = firstDifference(a, b);
     if (!change) return;
     const opener = document.activeElement === fieldQuery ? fieldQuery : trigger;
     const name = get("#difference-name");
     const context = get("#difference-context");
     const values = get("#difference-values");
-    appendText(name, label, "字段名原文");
+    appendText(name, columnLabel(report, index), "原表列名原文");
+    appendAlias(name, renamedField(report, index));
     text("#difference-position", "第 " + num(change.position) + " 位");
     change.sides.forEach(({ marker, code, suffix }, side) => {
       const source = side ? "新表" : "原表";
@@ -327,9 +459,10 @@ function start(report: Report) {
         open.title = "查看首处不同";
         open.setAttribute("aria-label", "已修改 " + clip(label, 48) + "，查看首处不同");
         open.setAttribute("aria-haspopup", "dialog");
-        open.onclick = () => compareField(label, a, b, open);
+        open.onclick = () => compareField(i, a, b, open);
         name.append(open);
       } else appendText(name, label, "字段名原文");
+      appendAlias(name, renamedField(report, i));
       tr.append(name, renderValue(row.left, i), renderValue(row.right, i));
       fragment.append(tr);
     }
@@ -548,11 +681,14 @@ function start(report: Report) {
   });
 
   document.addEventListener("keydown", e => {
-    if (composing || e.isComposing || e.keyCode === 229 || e.altKey || guide.open || difference.open) return;
+    if (composing || e.isComposing || e.keyCode === 229 || e.altKey || guide.open || difference.open || scopeDialog.open) return;
     if (e.target instanceof HTMLTextAreaElement ||
         (e.target instanceof HTMLSelectElement && !e.ctrlKey && !e.metaKey)) return;
     if (e.metaKey || e.ctrlKey) {
-      if (e.target === fieldQuery && e.key === "Enter" && fieldCount === 1) {
+      if (report.column_scope && e.shiftKey && e.key.toLowerCase() === "m") {
+        e.preventDefault();
+        button("scope-open").click();
+      } else if (e.target === fieldQuery && e.key === "Enter" && fieldCount === 1) {
         e.preventDefault();
         fields.querySelector<HTMLButtonElement>(".compare")?.click();
       } else if (e.shiftKey && e.key.toLowerCase() === "f" && matches.length) {

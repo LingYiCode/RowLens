@@ -16,6 +16,10 @@
     <strong>行鉴 <span>RowLens</span></strong>
     <h1>差异报告</h1>
     <span class="privacy"><span data-icon="lock"></span> 离线只读</span>
+    <button type="button" id="scope-open" class="subtle" aria-haspopup="dialog" aria-controls="column-scope"
+            aria-keyshortcuts="Control+Shift+M Meta+Shift+M" hidden>
+      <span data-icon="columns"></span><span class="scope-full">对比范围</span><span class="scope-short">列范围</span><span id="scope-count"></span>
+    </button>
     <label class="appearance">
       <span id="appearance-icon" aria-hidden="true"></span>
       <select id="appearance" aria-label="报告外观">
@@ -139,6 +143,41 @@
   </main>
 
   <dialog id="sheet" aria-label="字段对照"></dialog>
+  <dialog id="column-scope" aria-labelledby="scope-title" aria-describedby="scope-summary">
+    <header>
+      <h2 id="scope-title">对比范围</h2>
+      <button type="button" aria-label="关闭对比范围" id="scope-close" class="square"><span data-icon="close"></span></button>
+    </header>
+    <p id="scope-summary"></p>
+    <div class="scope-tools">
+      <select id="scope-view" aria-label="查看范围" aria-controls="scope-list">
+        <option value="pairs">全部配对</option>
+        <option value="keys">匹配键</option>
+        <option value="renamed">不同列名</option>
+        <option value="ignored">已排除</option>
+      </select>
+      <div class="search">
+        <span data-icon="search"></span>
+        <input id="scope-query" type="search" enterkeyhint="search" autocomplete="off" spellcheck="false"
+               aria-label="搜索原表或新表列名" aria-controls="scope-list" placeholder="搜索两侧列名">
+        <button id="scope-clear" type="button" aria-label="清除列名搜索" title="清除列名搜索 (Esc)" hidden><span data-icon="close"></span></button>
+      </div>
+    </div>
+    <div class="scope-table" role="region" aria-label="列名对照" tabindex="0">
+      <table>
+        <thead>
+          <tr><th scope="col">用途</th><th scope="col"><span class="before">原表 A</span></th><th scope="col"><span class="after">新表 B</span></th></tr>
+        </thead>
+        <tbody id="scope-list"></tbody>
+      </table>
+    </div>
+    <footer class="footer">
+      <span id="scope-range" role="status"></span>
+      <span id="scope-hint" hidden></span>
+      <button type="button" id="scope-prev" class="square" aria-label="上一页列名" title="上一页列名 (Page Up)"><span data-icon="left"></span></button>
+      <button type="button" id="scope-next" class="square" aria-label="下一页列名" title="下一页列名 (Page Down)"><span data-icon="right"></span></button>
+    </footer>
+  </dialog>
   <dialog id="difference" aria-labelledby="difference-title difference-name" aria-describedby="difference-position">
     <header>
       <h2 id="difference-title">字段详情</h2>
@@ -157,6 +196,7 @@
       <button type="button" aria-label="关闭说明" class="square"><span data-icon="close"></span></button>
     </header>
     <p>全量统计包含两张原始表中的全部数据记录。分类和搜索只针对本报告中实际收录的差异。多个关键词用空格分隔，需同时匹配。</p>
+    <p id="scope-help" hidden>按 Ctrl / ⌘ + Shift + M 查看对比范围。匹配键按选取顺序编号。筛选字段支持两侧列名，已排除列仅保留列名。列数异常的记录可能带有额外字段，请在分享前复查。</p>
     <p>按字段名筛选只影响右侧显示。搜索记录仍包含未显示字段的值。筛选字段时按 ↑ ↓ 切换记录，按回车返回列表并保留筛选。</p>
     <p>点击变更列的字段名，查看首处不同。位置从 1 开始，按 Unicode 码点计数。组合符和换行符分别计数，U+ 后的数字标明具体码点。</p>
     <p>记录号从表头 1 开始，带换行的字段仍属于同一条记录。待确认按每条来源记录计数。空值、缺少字段和另一侧无记录（—）有不同含义。</p>

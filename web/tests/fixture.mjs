@@ -35,3 +35,22 @@ export function sample(count = 4) {
   s.right_rows = s.unchanged + s.added + s.changed;
   return report;
 }
+
+// Two 50-column exports, each with two local-only fields removed. The
+// selected compound key intentionally differs from the source column order.
+export function scoped(count = 1, width = 48) {
+  const report = sample(count);
+  const aliases = new Map([["订单号", "订单编号"], ["单价", "结算单价"]]);
+  while (report.headers.length < width) report.headers.push("商品属性" + (report.headers.length + 1));
+  for (const row of report.rows) {
+    for (const side of [row.left, row.right]) {
+      if (side) while (side.values.length < width) side.values.push("");
+    }
+  }
+  report.keys.reverse();
+  report.column_scope = {
+    pairs: report.headers.map(left => ({ left, right: aliases.get(left) ?? left })),
+    keys: [...report.keys], ignored_left: ["审核人", "创建时间"], ignored_right: ["修改人", "更新时间"],
+  };
+  return report;
+}
