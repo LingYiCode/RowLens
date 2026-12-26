@@ -77,7 +77,7 @@ function summaryText(row: Difference, report: Report, nonKey: number): HTMLEleme
       icon("arrow"),
       el("span", "new", clip(cell(row.right, first))),
     );
-    if (row.changed.length > 1) summary.append(el("small", "", "+" + (row.changed.length - 1)));
+    if (row.changed.length > 1) summary.append(el("small", "", "另 " + (row.changed.length - 1) + " 列"));
   } else {
     const record = row.left ?? row.right;
     summary.textContent = nonKey >= 0 ? clip(cell(record, nonKey)) :

@@ -2,6 +2,7 @@
 
 mod dialogs;
 mod icons;
+mod lookup;
 mod review;
 mod scroll;
 mod setup;
@@ -12,7 +13,7 @@ use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gpui::{
@@ -22,14 +23,7 @@ use gpui::{
 };
 use tempfile::TempDir;
 
-use self::{
-    dialogs::Dialog,
-    icons as i,
-    review::Review,
-    setup::Source,
-    style::*,
-    work::{Job, TaskType},
-};
+use self::{dialogs::Dialog, icons as i, review::Review, setup::Source, style::*, work::Job};
 
 const START_WIDTH: f32 = 1240.;
 const START_HEIGHT: f32 = 800.;
@@ -124,6 +118,7 @@ struct Settings {
 }
 
 struct Notice {
+    glyph: &'static [u8],
     message: String,
     file: Option<PathBuf>,
 }
@@ -131,6 +126,7 @@ struct Notice {
 struct Desk {
     focus: FocusHandle,
     modal_focus: FocusHandle,
+    query: lookup::Query,
     smoke: Option<(u8, Rc<Cell<bool>>)>,
     font: Option<&'static str>,
     // Keep the worker ahead of any borrowed temporary directory at drop.
@@ -150,6 +146,7 @@ struct Desk {
     from_keyboard: bool,
     native_dialog: bool,
     compact: bool,
+    transition: Option<Instant>,
     scroll_drag: Option<scroll::ScrollDrag>,
 }
 
@@ -171,6 +168,7 @@ impl Desk {
         Self {
             focus,
             modal_focus: cx.focus_handle(),
+            query: lookup::Query::new(cx.focus_handle()),
             smoke: None,
             font,
             job: None,
@@ -193,6 +191,7 @@ impl Desk {
             from_keyboard: false,
             native_dialog: false,
             compact: false,
+            transition: None,
             scroll_drag: None,
         }
     }
@@ -234,11 +233,16 @@ impl Desk {
         }
     }
 
+    fn begin_transition(&mut self) {
+        self.transition = (!self.settings.reduce_motion && !self.from_keyboard).then(Instant::now);
+    }
+
     fn reset(&mut self, cx: &mut Context<Self>) {
         if self.job.is_some() || self.native_dialog {
             return;
         }
         self.review = None;
+        self.begin_transition();
         self.sample = None;
         self.sources = [None, None];
         self.keys.clear();
@@ -250,6 +254,7 @@ impl Desk {
 
     fn notice(
         &mut self,
+        glyph: &'static [u8],
         message: impl Into<String>,
         file: Option<PathBuf>,
         cx: &mut Context<Self>,
@@ -258,6 +263,7 @@ impl Desk {
         let notice_id = self.notice_id;
         let duration = if file.is_some() { 8 } else { 3 };
         self.notice = Some(Notice {
+            glyph,
             message: message.into(),
             file,
         });
@@ -299,6 +305,10 @@ impl Desk {
                 self.modal_focus.focus(window, cx);
                 window.focus_next(cx);
             }
+        } else if matches!(self.dialog, Some(Dialog::Lookup(_)))
+            && self.query.focus.is_focused(window)
+        {
+            self.lookup_key(key, cmd, stroke.modifiers.shift, window, cx);
         } else if self.dialog.is_some() {
             self.dialog_key(key, cmd, window, cx);
         } else if self.job.is_some() {
@@ -320,7 +330,7 @@ impl Desk {
 
     fn top_bar(&self, cx: &mut Context<Self>) -> Div {
         let reviewing = self.review.is_some();
-        let controls = self.job.is_none();
+        let controls = !self.job.as_ref().is_some_and(Job::show_progress);
         let title = if reviewing {
             "差异审阅"
         } else {
@@ -401,7 +411,7 @@ impl Desk {
             .rounded(px(10.))
             .shadow_md()
             .occlude()
-            .child(icon(i::CIRCLE_CHECK, 18.).text_color(rgb(0x8be4bf)))
+            .child(icon(notice.glyph, 18.).text_color(rgb(0x8be4bf)))
             .child(text(compact(&notice.message, 45), 13., PAPER))
             .when_some(notice.file.clone(), |d, path| {
                 d.child(
@@ -450,22 +460,41 @@ impl Render for Desk {
         let viewport = window.viewport_size();
         let compact_header = viewport.width < px(1020.) || viewport.height < px(705.);
         self.compact = compact_header;
-        if self.dialog.is_some() && !self.modal_focus.contains_focused(window, cx) {
-            self.modal_focus.focus(window, cx);
-        } else if window.focused(cx).is_none() {
+        if self.dialog.is_some() {
+            if !self.query.focus.is_focused(window)
+                && !self.modal_focus.contains_focused(window, cx)
+            {
+                self.modal_focus.focus(window, cx);
+            }
+        } else if window.focused(cx).is_none()
+            || self.modal_focus.contains_focused(window, cx)
+            || self.query.focus.is_focused(window)
+        {
             self.focus.focus(window, cx);
         }
         if self.smoke.is_some() && self.job.is_none() {
             cx.on_next_frame(window, Self::smoke_frame);
         }
         let body = if let Some(job) = &self.job
-            && matches!(job.mode, TaskType::Compare | TaskType::Export)
+            && job.show_progress()
         {
             self.progress_view(job, cx)
         } else if let Some(review) = &self.review {
             self.results_view(review, cx)
         } else {
             self.setup_view(cx)
+        };
+        // Keep the workspace in place while it settles. Limit the effect to
+        // pointer-driven screen changes, never grid or keyboard navigation.
+        let body = if let Some(start) = self.transition
+            && start.elapsed().as_millis() < 135
+        {
+            let t = (start.elapsed().as_secs_f32() / 0.135).min(1.);
+            window.request_animation_frame();
+            body.opacity(1. - 0.32 * (1. - t).powi(3))
+        } else {
+            self.transition = None;
+            body
         };
         col()
             .id("rowlens")

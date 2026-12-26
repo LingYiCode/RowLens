@@ -1,6 +1,6 @@
 //! No table I/O on GPUI's event thread. Keep only the newest progress event.
 use super::{Desk, icons as i, review::Review, setup::Source, style::*};
-use gpui::{Context, Div, FontWeight, ScrollStrategy, div, prelude::*, px, relative, rgb};
+use gpui::{Context, Div, FontWeight, div, prelude::*, px, relative, rgb};
 use reconcile::{Comparison, Difference, Kind, Options, Phase, Progress};
 use std::{
     path::PathBuf,
@@ -29,8 +29,10 @@ pub(super) enum Output {
         rows: Vec<Difference>,
         kind: Option<Kind>,
         offset: u64,
-        last: bool,
+        index: usize,
+        hits: Option<u64>,
     },
+    NoMatch,
     Export(PathBuf),
 }
 
@@ -40,6 +42,14 @@ pub(super) struct Job {
     handle: Option<JoinHandle<anyhow::Result<Output>>>,
     stop: Arc<AtomicBool>,
     latest: Arc<Mutex<Option<Progress>>>,
+}
+
+impl Job {
+    // A local comparison often finishes within one or two frames.
+    pub(super) fn show_progress(&self) -> bool {
+        matches!(self.mode, TaskType::Compare | TaskType::Export)
+            && self.since.elapsed() >= Duration::from_millis(175)
+    }
 }
 
 impl Drop for Job {
@@ -144,28 +154,44 @@ impl Desk {
         match result {
             Ok(Output::Export(path)) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                self.notice(format!("已导出 {name}"), Some(path), cx);
+                self.notice(i::CIRCLE_CHECK, format!("已导出 {name}"), Some(path), cx);
             }
-            _ if stopped => self.notice("已取消，原文件未改动", None, cx),
+            _ if stopped => self.notice(i::CIRCLE_CHECK, "已取消，原文件未改动", None, cx),
             Err(error) => self.error(format!("{error:#}"), cx),
-            Ok(Output::Previews(sources, auto)) => self.ready(sources, auto, cx),
+            Ok(Output::Previews(sources, auto)) => {
+                if !auto {
+                    self.begin_transition();
+                }
+                self.ready(sources, auto, cx);
+            }
             Ok(Output::Compared(comparison, rows)) => {
+                self.begin_transition();
                 self.review = Some(Review::new(comparison, rows, took));
             }
             Ok(Output::Page {
                 rows,
                 kind,
                 offset,
-                last,
+                index,
+                hits,
             }) => {
-                if let Some(r) = self.review.as_mut() {
-                    r.set_page(rows, kind, offset);
-                    if last {
-                        r.selected = r.rows.len().saturating_sub(1);
-                        r.scroll.scroll_to_item(r.selected, ScrollStrategy::Bottom);
-                    }
+                if let Some(r) = &mut self.review {
+                    r.set_page(rows, kind, offset, index);
+                }
+                if let Some(count) = hits {
+                    self.notice(
+                        i::SEARCH,
+                        format!(
+                            "找到 {} 条，已定位到第 {} 条差异",
+                            number(count),
+                            number(offset + index as u64 + 1)
+                        ),
+                        None,
+                        cx,
+                    );
                 }
             }
+            Ok(Output::NoMatch) => self.notice(i::SEARCH, "当前分类中没有匹配的差异", None, cx),
         }
         cx.notify();
         false
@@ -192,23 +218,41 @@ impl Desk {
     pub(super) fn fetch(
         &mut self,
         kind: Option<Kind>,
-        offset: u64,
-        last: bool,
+        target: u64,
+        page_start: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(view) = &self.review else { return };
-        if self.job.is_some() || (kind == view.kind && view.offset == offset) {
+        let Some(r) = &mut self.review else { return };
+        if self.job.is_some() {
             return;
         }
-        let comparison = view.comparison.clone();
-        self.launch(TaskType::Fetch, cx, move |_, _| {
-            let rows = comparison.page(kind, offset, PAGE)?;
-            Ok(Output::Page {
-                rows,
+        if r.kind == kind && (r.offset..r.offset + r.rows.len() as u64).contains(&target) {
+            r.select((target - r.offset) as usize);
+            cx.notify();
+            return;
+        }
+        let comparison = r.comparison.clone();
+        self.launch(TaskType::Fetch, cx, move |stop, _| {
+            load_page(&comparison, kind, target, page_start, None, stop)
+        });
+    }
+
+    pub(super) fn search(&mut self, values: Vec<String>, cx: &mut Context<Self>) {
+        let Some(r) = &self.review else { return };
+        let comparison = r.comparison.clone();
+        let kind = r.kind;
+        self.launch(TaskType::Fetch, cx, move |stop, _| {
+            let Some(range) = comparison.find_key(kind, &values)? else {
+                return Ok(Output::NoMatch);
+            };
+            load_page(
+                &comparison,
                 kind,
-                offset,
-                last,
-            })
+                range.start,
+                false,
+                Some(range.end - range.start),
+                stop,
+            )
         });
     }
 
@@ -307,5 +351,72 @@ impl Desk {
                             }),
                     ),
             )
+    }
+}
+
+fn load_page(
+    comparison: &Comparison,
+    kind: Option<Kind>,
+    target: u64,
+    page_start: bool,
+    hits: Option<u64>,
+    stop: &AtomicBool,
+) -> anyhow::Result<Output> {
+    let (offset, rows) = page_containing(target, |start, limit| {
+        if stop.load(Ordering::Relaxed) {
+            return Err(reconcile::Error::Cancelled.into());
+        }
+        Ok(comparison.page(kind, start, limit)?)
+    })?;
+    let index = if page_start {
+        0
+    } else {
+        (target - offset) as usize
+    };
+    Ok(Output::Page {
+        rows,
+        kind,
+        offset,
+        index,
+        hits,
+    })
+}
+
+// Every page starts in a fixed block of at most PAGE records. If wide records
+// hit the engine's byte budget first, step through only that block's shorter
+// segments until we reach the target. This makes both direct seeks and reverse
+// navigation work without accumulating a history proportional to file size.
+fn page_containing<T>(
+    target: u64,
+    mut read: impl FnMut(u64, usize) -> anyhow::Result<Vec<T>>,
+) -> anyhow::Result<(u64, Vec<T>)> {
+    let block = target - target % PAGE as u64;
+    let mut offset = block;
+    loop {
+        let rows = read(offset, PAGE - (offset - block) as usize)?;
+        if rows.is_empty() || target - offset < rows.len() as u64 {
+            return Ok((offset, rows));
+        }
+        offset += rows.len() as u64;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arbitrary_seeks_and_previous_pages_respect_short_segments() {
+        let page = |n| {
+            page_containing(n, |offset, limit| {
+                Ok((offset..offset + limit.min(27) as u64).collect())
+            })
+            .unwrap()
+        };
+        assert_eq!(page(999_999).0, 999_981);
+        assert_eq!(page(999_999).1.len(), 19);
+        assert_eq!(page(999_980).0, 999_954);
+        assert_eq!(page(1_000_000).0, 1_000_000);
+        assert_eq!(page(0).0, 0);
     }
 }

@@ -10,6 +10,7 @@ use super::{
 
 pub(super) enum Dialog {
     Error(String),
+    Lookup(bool),
     Preferences,
     Shortcuts,
     Delimiter(usize),
@@ -28,9 +29,12 @@ impl Desk {
         cx.notify();
     }
 
-    fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.native_dialog {
             return;
+        }
+        if matches!(self.dialog, Some(Dialog::Lookup(_))) {
+            self.query = super::lookup::Query::new(self.query.focus.clone());
         }
         self.dialog = None;
         self.focus.focus(w, cx);
@@ -131,6 +135,7 @@ impl Desk {
 
     pub(super) fn dialog_view(&self, dialog: &Dialog, cx: &mut Context<Self>) -> Div {
         let (heading, content) = match dialog {
+            Dialog::Lookup(by_key) => ("定位差异", self.lookup_panel(*by_key, cx)),
             Dialog::Shortcuts => ("快捷键", self.shortcuts()),
             Dialog::Preferences => ("偏好设置", self.preferences(cx)),
             Dialog::Error(message) => (
@@ -222,6 +227,7 @@ impl Desk {
             ("打开订单示例", format!("{cmd} + Shift + O")),
             ("上下移动或勾选匹配列", "↑  ↓     Space".to_owned()),
             ("开始对账", format!("{cmd} + Enter")),
+            ("查找匹配键或按序号跳转", format!("{cmd} + F / G")),
             ("切换差异分类", "1  –  5".to_owned()),
             ("切换记录", "↑  ↓".to_owned()),
             ("上一页或下一页", "Page Up / Down".to_owned()),
@@ -413,7 +419,12 @@ impl Desk {
                                                             ),
                                                         );
                                                         app.dismiss(w, cx);
-                                                        app.notice("已复制原值", None, cx);
+                                                        app.notice(
+                                                            i::CIRCLE_CHECK,
+                                                            "已复制原值",
+                                                            None,
+                                                            cx,
+                                                        );
                                                     }
                                                 })),
                                         )

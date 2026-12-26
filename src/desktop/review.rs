@@ -60,10 +60,9 @@ pub(super) struct Review {
     pub(super) selected: usize,
     pub(super) scroll: UniformListScrollHandle,
     pub(super) painted: Cell<bool>,
-    // Remember the real starts of visited pages. A page of wide records may
-    // hit the byte limit before reaching the nominal row count.
-    previous: Vec<u64>,
     key_indices: Vec<usize>,
+    is_key: Vec<bool>,
+    summary_column: Option<usize>,
     changed_only: bool,
     detail_scroll: UniformListScrollHandle,
     took: Duration,
@@ -77,20 +76,26 @@ impl Review {
             .enumerate()
             .map(|(i, n)| (n.as_str(), i))
             .collect();
-        let key_indices = comparison
+        let key_indices: Vec<usize> = comparison
             .keys
             .iter()
             .filter_map(|n| by_name.get(n.as_str()).copied())
             .collect();
+        let mut is_key = vec![false; comparison.headers.len()];
+        for &index in &key_indices {
+            is_key[index] = true;
+        }
+        let summary_column = is_key.iter().position(|v| !*v);
         Self {
             comparison,
+            is_key,
+            summary_column,
             rows,
             took,
             kind: None,
             offset: 0,
             selected: 0,
             scroll: Default::default(),
-            previous: Vec::new(),
             key_indices,
             changed_only: false,
             detail_scroll: Default::default(),
@@ -98,22 +103,21 @@ impl Review {
         }
     }
 
-    pub(super) fn set_page(&mut self, rows: Vec<Difference>, kind: Option<Kind>, offset: u64) {
-        if offset == 0 || self.kind != kind {
-            self.previous.clear();
-        } else if offset > self.offset {
-            self.previous.push(self.offset);
-        } else {
-            self.previous.pop();
-        }
+    pub(super) fn set_page(
+        &mut self,
+        rows: Vec<Difference>,
+        kind: Option<Kind>,
+        offset: u64,
+        selected: usize,
+    ) {
         self.rows = rows;
         self.kind = kind;
         self.offset = offset;
         self.scroll = Default::default();
-        self.select(0);
+        self.select(selected);
     }
 
-    fn select(&mut self, ix: usize) {
+    pub(super) fn select(&mut self, ix: usize) {
         self.selected = ix;
         self.painted.set(false);
         self.detail_scroll = Default::default();
@@ -174,6 +178,46 @@ impl Review {
         .map(|r| r.and_then(|r| r.values.get(index)).map(String::as_str))
     }
 
+    fn summary_cell(&self, d: &Difference, label: &str) -> Div {
+        let summary = row().flex_1().gap(px(5.)).overflow_hidden();
+        if let Some(&i) = d.changed.first() {
+            let value =
+                |side: Option<&Row>| match side.and_then(|s| s.values.get(i)).map(String::as_str) {
+                    None => "—".to_string(),
+                    Some("") => "空值".to_string(),
+                    Some(s) => compact(s, 36),
+                };
+            return summary
+                .child(
+                    text(self.field_name(i), 13., MUTED)
+                        .max_w(relative(0.32))
+                        .truncate(),
+                )
+                .child(text(value(d.left.as_ref()), 13., PURPLE).truncate())
+                .child(icon(i::ARROW_RIGHT, 12.).text_color(rgb(MUTED)))
+                .child(
+                    text(value(d.right.as_ref()), 13., GREEN)
+                        .font_weight(FontWeight::MEDIUM)
+                        .truncate(),
+                )
+                .when(d.changed.len() > 1, |d2| {
+                    d2.child(text(format!("另 {} 列", d.changed.len() - 1), 12., MUTED).flex_none())
+                });
+        }
+        if matches!(d.kind, Kind::Added | Kind::Removed)
+            && let Some(row) = source_row(d)
+            && let Some(value) = self
+                .summary_column
+                .and_then(|i| row.values.get(i))
+                .filter(|s| !s.is_empty())
+        {
+            return summary
+                .child(text(compact(value, 80), 13., TEXT).truncate())
+                .child(text(format!("·  #{}", number(row.record)), 12., MUTED).flex_none());
+        }
+        summary.child(text(label.to_string(), 13., TEXT).truncate())
+    }
+
     fn description(&self, d: &Difference) -> String {
         match d.kind {
             Kind::Changed => {
@@ -207,6 +251,7 @@ impl Desk {
             return;
         }
         self.review = None;
+        self.begin_transition();
         self.notice = None;
         self.focus.focus(w, cx);
         cx.notify();
@@ -216,7 +261,7 @@ impl Desk {
         let Some(r) = &self.review else { return };
         if let Some(d) = r.current() {
             cx.write_to_clipboard(ClipboardItem::new_string(r.record_key(d, false)));
-            self.notice("已复制匹配键", None, cx);
+            self.notice(i::CIRCLE_CHECK, "已复制匹配键", None, cx);
         }
     }
 
@@ -229,11 +274,11 @@ impl Desk {
             let offset = if forward {
                 r.next_offset()
             } else {
-                r.previous.last().copied()
+                r.offset.checked_sub(1)
             };
             if let Some(next) = offset {
                 let kind = r.kind;
-                self.fetch(kind, next, !forward && !page, cx);
+                self.fetch(kind, next, !forward && page, cx);
             }
         } else {
             r.select(if forward {
@@ -254,6 +299,7 @@ impl Desk {
     ) {
         match key {
             "e" if cmd => self.open_export(w, cx),
+            "g" | "f" if cmd => self.open_lookup(key == "f", w, cx),
             "c" if cmd => self.copy_key(cx),
             "escape" => self.edit(w, cx),
             "up" | "down" | "pageup" | "pagedown" => {
@@ -383,14 +429,22 @@ impl Desk {
                         app.fetch(kind, 0, false, cx);
                     }))
             }))
+            .child(div().flex_1())
             .when(!self.compact, |tabs| {
-                tabs.child(div().flex_1())
-                    .child(icon(i::KEY_ROUND, 15.).text_color(rgb(MUTED)))
+                tabs.child(icon(i::KEY_ROUND, 15.).text_color(rgb(MUTED)))
                     .child(
                         text(self.key_description(), 13., TEXT)
                             .truncate()
                             .max_w(px(260.)),
                     )
+            })
+            .when(!r.rows.is_empty(), |d| {
+                d.child(
+                    button("search-key")
+                        .child(icon(i::SEARCH, 15.))
+                        .child("查找")
+                        .on_click(cx.listener(|app, _, w, cx| app.open_lookup(true, w, cx))),
+                )
             });
         panel.child(tabs).child(
             row()
@@ -406,7 +460,7 @@ impl Desk {
         let first = if r.rows.is_empty() { 0 } else { r.offset + 1 };
         let end = r.offset + r.rows.len() as u64;
         let total = r.comparison.summary.count(r.kind);
-        let prev = !r.previous.is_empty();
+        let prev = r.offset > 0;
         let next = r.next_offset().is_some();
         col()
             .h_full()
@@ -470,6 +524,13 @@ impl Desk {
                         .truncate()
                         .flex_1(),
                     )
+                    .when(total > 0, |d| {
+                        d.child(
+                            ghost("jump").child("跳转").on_click(
+                                cx.listener(|app, _, w, cx| app.open_lookup(false, w, cx)),
+                            ),
+                        )
+                    })
                     .child(
                         symbol("first", i::CHEVRONS_LEFT, "回到首页")
                             .opacity(if prev { 1. } else { 0.3 })
@@ -542,7 +603,7 @@ impl Desk {
                             }),
                     )
                     .child(row().w(px(76.)).child(badge(d.kind)))
-                    .child(text(summary.clone(), 13., TEXT).flex_1().truncate()),
+                    .child(r.summary_cell(d, &summary)),
             )
             .tooltip(tip(format!("{key}   ·   {summary}")))
             .on_click(cx.listener(move |view, _, w, cx| {
@@ -738,7 +799,7 @@ impl Desk {
                         text(r.field_name(index), 13., if changed { INK } else { MUTED })
                             .truncate(),
                     )
-                    .when(r.key_indices.contains(&index), |d| {
+                    .when(r.is_key.get(index).copied().unwrap_or(false), |d| {
                         d.child(icon(i::KEY_ROUND, 12.).text_color(rgb(MUTED)))
                     }),
             )
@@ -749,7 +810,7 @@ impl Desk {
                     None => "—".into(),
                 };
                 let (fg, bg) = if side == 0 {
-                    (RED, ROSE)
+                    (PURPLE, LILAC)
                 } else {
                     (GREEN, MINT)
                 };
@@ -797,18 +858,17 @@ mod tests {
     }
 
     #[test]
-    fn returning_to_short_pages_uses_actual_previous_start() {
+    fn filters_and_seeks_select_the_requested_item() {
         let mut review = sample_review();
         assert_eq!(review.next_offset(), Some(3));
         let second = review.comparison.page(None, 3, 2).unwrap();
-        review.set_page(second, None, 3);
+        review.set_page(second, None, 3, 0);
         assert_eq!(review.next_offset(), Some(5));
         let third = review.comparison.page(None, 5, 4).unwrap();
-        review.set_page(third, None, 5);
-        assert_eq!(review.previous.last(), Some(&3));
+        review.set_page(third, None, 5, 2);
+        assert_eq!(review.selected, 2);
         let first_changed = review.comparison.page(Some(Kind::Changed), 0, 1).unwrap();
-        review.set_page(first_changed, Some(Kind::Changed), 0);
-        assert!(review.previous.is_empty());
+        review.set_page(first_changed, Some(Kind::Changed), 0, 0);
         assert_eq!(review.offset, 0);
         assert_eq!(review.selected, 0);
     }
