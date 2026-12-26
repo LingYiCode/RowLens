@@ -15,6 +15,9 @@ use crate::pack::{MAX_PACKED, Packet, TAG_SUFFIX, bad_index};
 use crate::transfer::Transfer;
 use crate::{Error, Result, check_cancel};
 
+mod slot;
+use slot::Slot;
+
 const MAX_FAN_IN: usize = 48;
 
 struct Run {
@@ -79,19 +82,6 @@ fn write_packet(target: &mut impl Write, packet: &Packet) -> std::io::Result<()>
     target.write_all(&packet.cells)
 }
 
-// Sort compact offsets instead of moving strings between comparisons.
-struct Slot {
-    start: u32,
-    split: u32,
-    end: u32,
-}
-
-impl Slot {
-    fn key<'a>(&self, arena: &'a [u8]) -> &'a [u8] {
-        &arena[self.start as usize + 8..self.split as usize]
-    }
-}
-
 pub(crate) struct Sorter<'a> {
     dir: &'a Path,
     arena: Vec<u8>,
@@ -137,13 +127,9 @@ impl<'a> Sorter<'a> {
             self.schedule.add(run, &packet.tag, &packet.tag);
             return Ok(());
         }
-        let start = self.arena.len() as u32;
+        let start = self.arena.len();
         write_packet(&mut self.arena, packet)?;
-        self.slots.push(Slot {
-            start,
-            split: start + 8 + packet.tag.len() as u32,
-            end: self.arena.len() as u32,
-        });
+        self.slots.push(Slot::new(start));
         Ok(())
     }
 
@@ -152,8 +138,7 @@ impl<'a> Sorter<'a> {
             return Ok(());
         }
         check_cancel(cancel)?;
-        self.slots
-            .sort_unstable_by(|a, b| a.key(&self.arena).cmp(b.key(&self.arena)));
+        Slot::sort(&mut self.slots, &self.arena);
         let (mut writer, mut run) = new_file(
             self.dir,
             self.slots.len() as u64,
@@ -162,7 +147,7 @@ impl<'a> Sorter<'a> {
         for chunk in self.slots.chunks(1024) {
             check_cancel(cancel)?;
             for slot in chunk {
-                writer.write_all(&self.arena[slot.start as usize..slot.end as usize])?;
+                writer.write_all(slot.bytes(&self.arena))?;
             }
         }
         run.plain_crc = blocks::finish(writer)?;
