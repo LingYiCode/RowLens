@@ -11,8 +11,12 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use reconcile::{Input, Kind, Options, Phase, Progress, Summary, compare, preview};
+use reconcile::{
+    ColumnPair, ColumnRules, ColumnScope, Comparison, Input, Kind, Options, Phase, Progress,
+    Summary, compare_with_rules, preview,
+};
 use rowlens::{report, sample};
+use serde::Serialize;
 
 #[derive(Parser)]
 #[command(name = "rowlens", version, about = "行鉴 · 本地 CSV / TSV 大表对账", long_about = None)]
@@ -33,20 +37,22 @@ enum Command {
     },
     /// 按键对齐两份表，以原表为基准
     #[command(
-        after_help = "示例  rowlens compare before.csv after.csv -k 订单号 -k 明细编号 --csv diff.csv"
+        after_help = "示例  rowlens compare before.csv after.csv -k 订单号 -k 明细编号 --csv diff.csv\n改名  rowlens compare old.csv new.csv -k 订单号 --map 订单号 单号 --ignore-left 旧批次 --json\n未指定的列按同名匹配。忽略同名列时，两侧各指定一次。异常记录的额外字段仍会保留。"
     )]
     Compare {
         /// 原表
         before: PathBuf,
         /// 新表
         after: PathBuf,
-        /// 用于匹配的列名。多列键重复传入 -k
+        /// 原表中用于匹配的列名。多列键重复传入 -k
         #[arg(short, long = "key", required = true, action = clap::ArgAction::Append)]
         keys: Vec<String>,
         #[arg(long, value_enum, default_value_t = Separator::Auto)]
         left_delimiter: Separator,
         #[arg(long, value_enum, default_value_t = Separator::Auto)]
         right_delimiter: Separator,
+        #[command(flatten)]
+        columns: ColumnArgs,
         #[command(flatten)]
         params: Params,
     },
@@ -101,6 +107,39 @@ impl From<Category> for Kind {
 }
 
 #[derive(Args)]
+struct ColumnArgs {
+    /// 将原表列对应到改名的新表列，可重复
+    #[arg(long = "map", value_names = ["LEFT", "RIGHT"], num_args = 2, action = clap::ArgAction::Append, allow_hyphen_values = true)]
+    mappings: Vec<String>,
+    /// 不比较指定的原表列，可重复
+    #[arg(long = "ignore-left", value_name = "NAME")]
+    ignored_left: Vec<String>,
+    /// 不比较指定的新表列，可重复
+    #[arg(long = "ignore-right", value_name = "NAME")]
+    ignored_right: Vec<String>,
+}
+
+impl From<ColumnArgs> for ColumnRules {
+    fn from(args: ColumnArgs) -> Self {
+        // Clap requires exactly two values per occurrence. Preserve commas
+        // and equals signs as part of a name, including in repeated mappings.
+        let (pairs, remainder) = args.mappings.as_chunks::<2>();
+        debug_assert!(remainder.is_empty());
+        Self {
+            mappings: pairs
+                .iter()
+                .map(|[left, right]| ColumnPair {
+                    left: left.clone(),
+                    right: right.clone(),
+                })
+                .collect(),
+            ignored_left: args.ignored_left,
+            ignored_right: args.ignored_right,
+        }
+    }
+}
+
+#[derive(Args)]
 struct Params {
     /// 完整导出差异记录，不覆盖已有文件
     #[arg(long, value_name = "PATH")]
@@ -144,10 +183,25 @@ fn check_output(path: &Path) -> Result<PathBuf> {
     Ok(destination)
 }
 
-fn print_summary(s: &Summary, json: bool) -> Result<()> {
+#[derive(Serialize)]
+struct Output<'a> {
+    #[serde(flatten)]
+    summary: &'a Summary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    column_scope: Option<&'a ColumnScope>,
+}
+
+fn print_summary(data: &Comparison, json: bool) -> Result<()> {
     let mut out = io::stdout().lock();
+    let s = &data.summary;
     if json {
-        serde_json::to_writer(&mut out, s)?;
+        serde_json::to_writer(
+            &mut out,
+            &Output {
+                summary: s,
+                column_scope: data.column_scope.as_ref(),
+            },
+        )?;
         writeln!(out)?;
     } else {
         writeln!(
@@ -160,11 +214,21 @@ fn print_summary(s: &Summary, json: bool) -> Result<()> {
             "新增 {}    删除 {}    修改 {}    待确认 {} 条源记录",
             s.added, s.removed, s.changed, s.conflicts
         )?;
+        if let Some(scope) = &data.column_scope {
+            let renamed = scope.pairs.iter().filter(|p| p.left != p.right).count();
+            writeln!(
+                out,
+                "比较 {} 列    改名匹配 {renamed} 列    忽略原表 {} 列、新表 {} 列",
+                scope.pairs.len(),
+                scope.ignored_left.len(),
+                scope.ignored_right.len()
+            )?;
+        }
     }
     Ok(())
 }
 
-fn run(mut options: Options, params: Params) -> Result<ExitCode> {
+fn run(mut options: Options, rules: ColumnRules, params: Params) -> Result<ExitCode> {
     ensure!(
         params.kind.is_none() || params.csv.is_some() || params.html.is_some(),
         "--kind 需要同时指定 --csv 或 --html"
@@ -192,8 +256,12 @@ fn run(mut options: Options, params: Params) -> Result<ExitCode> {
             eprint!("\r{label} {:>5.1}%    ", p.fraction() * 100.0);
         }
     };
-    let data = compare(&options, &cancel, progress)?;
+    let data = compare_with_rules(&options, &rules, &cancel, progress)?;
     let kind = params.kind.map(Kind::from);
+    // Reject an oversized HTML audit header before publishing either export.
+    if params.csv.is_some() && params.html.is_some() && data.column_scope.is_some() {
+        report::validate_html_header(&data, kind)?;
+    }
     if let Some(output) = params.csv {
         data.export_csv(&output, kind, true, &cancel, progress)
             .with_context(|| format!("写入 CSV 失败，目标为 {}", output.display()))?;
@@ -205,7 +273,7 @@ fn run(mut options: Options, params: Params) -> Result<ExitCode> {
     if interactive {
         eprintln!("\r对账完成             ");
     }
-    print_summary(&data.summary, params.json)?;
+    print_summary(&data, params.json)?;
     Ok(
         if params.fail_on_diff && data.summary.total_differences() > 0 {
             ExitCode::FAILURE
@@ -234,6 +302,7 @@ fn execute() -> Result<ExitCode> {
             keys,
             left_delimiter,
             right_delimiter,
+            columns,
             params,
         } => run(
             Options::new(
@@ -241,6 +310,7 @@ fn execute() -> Result<ExitCode> {
                 right_delimiter.input(after),
                 keys,
             ),
+            columns.into(),
             params,
         ),
         Command::Demo { params } => {
@@ -251,6 +321,7 @@ fn execute() -> Result<ExitCode> {
                     Input::new(example.path().join(sample::AFTER)),
                     sample::KEYS.map(String::from).to_vec(),
                 ),
+                ColumnRules::default(),
                 params,
             )
         }

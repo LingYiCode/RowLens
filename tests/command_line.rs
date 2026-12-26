@@ -68,6 +68,7 @@ fn demo_exports_matching_json_csv_and_html_in_a_unicode_path() {
     assert_eq!(document["version"], 1);
     assert_eq!(document["summary"], result);
     assert_eq!(document["scope"], Value::Null);
+    assert!(document.get("column_scope").is_none());
     assert_eq!(document["total"], 14);
     assert_eq!(document["rows"].as_array().unwrap().len(), 14);
     assert_eq!(document["rows"][0]["changed"], json!([4, 5, 6]));
@@ -235,4 +236,217 @@ fn truncates_only_the_html_preview() {
             .count(),
         5004
     );
+}
+
+#[test]
+fn custom_column_scope_is_identical_in_json_and_html_with_real_csv_names() {
+    let dir = tempdir().unwrap();
+    let p = dir.path();
+    fs::write(
+        p.join("a.csv"),
+        "\"旧,键\",明细,金额,状态,废弃,跟踪\n001,01,=1,ok,HIDDEN,A\n002,01,8,ok,HIDDEN,B\n",
+    )
+    .unwrap();
+    fs::write(p.join("b.csv"), "刷新;状态;项;</script>金额;-新=键;序号\nHIDDEN;ok;01;+2;001;1\nHIDDEN;ok;01;8;002;2\nHIDDEN;ok;01;9;003;3\n").unwrap();
+    let args = [
+        "compare",
+        "a.csv",
+        "b.csv",
+        "-k",
+        "明细",
+        "-k",
+        "旧,键",
+        "--map",
+        "旧,键",
+        "-新=键",
+        "--map",
+        "金额",
+        "</script>金额",
+        "--map",
+        "明细",
+        "项",
+        "--ignore-left",
+        "跟踪",
+        "--ignore-left",
+        "废弃",
+        "--ignore-right",
+        "刷新",
+        "--ignore-right",
+        "序号",
+        "--temp-dir",
+        ".",
+    ];
+    let plain = cli(p, &args);
+    assert!(plain.status.success());
+    let plain = String::from_utf8(plain.stdout).unwrap();
+    assert!(plain.contains("比较 4 列") && plain.contains("改名匹配 3 列"));
+    let mut args = args.to_vec();
+    args.extend([
+        "--json",
+        "--fail-on-diff",
+        "--kind",
+        "changed",
+        "--csv",
+        "result.csv",
+        "--html",
+        "report.html",
+    ]);
+    let output = stdout(cli(p, &args), 1);
+    let scope = json!({
+        "pairs":[
+            {"left":"旧,键","right":"-新=键"},
+            {"left":"明细","right":"项"},
+            {"left":"金额","right":"</script>金额"},
+            {"left":"状态","right":"状态"},
+        ],
+        "ignored_left":["跟踪","废弃"],
+        "ignored_right":["刷新","序号"],
+        "keys":["明细","旧,键"],
+    });
+    assert_eq!(output["column_scope"], scope);
+    assert_eq!(output["changed"], 1);
+    assert_eq!(output["unchanged"], 1);
+    assert_eq!(output["added"], 1);
+    assert!(output.get("summary").is_none());
+    let doc = report_data(&p.join("report.html"));
+    assert_eq!(doc["scope"], "Changed");
+    assert_eq!(doc["column_scope"], scope);
+    assert_eq!(doc["headers"], json!(["旧,键", "明细", "金额", "状态"]));
+    assert_eq!(doc["total"], 1);
+    assert_eq!(doc["rows"][0]["changed"], json!([2]));
+    assert_eq!(
+        doc["rows"][0]["right"]["values"],
+        json!(["001", "01", "+2", "ok"])
+    );
+    assert!(!doc.to_string().contains("HIDDEN"));
+    let csv = fs::read_to_string(p.join("result.csv")).unwrap();
+    assert!(csv.contains("\"原表.旧,键\"") && csv.contains("新表.-新=键"));
+    assert!(csv.contains("新表.</script>金额") && csv.contains("'=1") && csv.contains("'+2"));
+    assert!(!csv.contains("HIDDEN"));
+    assert_eq!(fs::read_dir(p).unwrap().count(), 4);
+}
+
+#[test]
+fn scoped_comparison_without_differences_still_describes_the_retained_columns() {
+    let dir = tempdir().unwrap();
+    let p = dir.path();
+    fs::write(p.join("a"), "id,stamp\n01,yesterday\n").unwrap();
+    fs::write(p.join("b"), "id,stamp\n01,today\n").unwrap();
+    let strict = cli(p, &["compare", "a", "b", "-k", "id", "--json"]);
+    assert!(strict.status.success());
+    let expected = concat!(
+        r#"{"left_rows":1,"right_rows":1,"added":0,"removed":0,"#,
+        r#""changed":1,"conflicts":0,"unchanged":0}"#,
+        "\n",
+    );
+    assert_eq!(strict.stdout, expected.as_bytes());
+    let out = stdout(
+        cli(
+            p,
+            &[
+                "compare",
+                "a",
+                "b",
+                "-k",
+                "id",
+                "--ignore-left",
+                "stamp",
+                "--ignore-right",
+                "stamp",
+                "--json",
+                "--fail-on-diff",
+                "--html",
+                "result.html",
+                "--csv",
+                "changes.csv",
+            ],
+        ),
+        0,
+    );
+    assert_eq!(out["unchanged"], 1);
+    assert_eq!(
+        out["column_scope"]["pairs"],
+        json!([{"left":"id","right":"id"}])
+    );
+    assert_eq!(out["column_scope"]["ignored_left"], json!(["stamp"]));
+    let doc = report_data(&p.join("result.html"));
+    assert_eq!(doc["column_scope"], out["column_scope"]);
+    assert_eq!(doc["rows"], json!([]));
+    let csv = fs::read_to_string(p.join("changes.csv")).unwrap();
+    assert!(csv.contains(r#""原表.id","新表.id""#));
+    assert_eq!(csv.lines().count(), 1);
+}
+
+#[test]
+fn invalid_column_arguments_never_publish_an_export() {
+    let dir = tempdir().unwrap();
+    let p = dir.path();
+    fs::write(p.join("a"), "id,v\n1,x\n").unwrap();
+    fs::write(p.join("b"), "id,v\n1,y\n").unwrap();
+    for bad in [
+        &["--map", "id"][..],
+        &["--map", "id", "v"],
+        &["--map", "id", "id", "--map", "id", "id"],
+        &["--ignore-left", "id", "--ignore-right", "id"],
+        &["--ignore-right", "unknown"],
+        &["--ignore-left", "v"],
+        &["--ignore-right", "v"],
+    ] {
+        let mut args = vec![
+            "compare",
+            "a",
+            "b",
+            "-k",
+            "id",
+            "--json",
+            "--temp-dir",
+            ".",
+            "--csv",
+            "out.csv",
+            "--html",
+            "out.html",
+        ];
+        args.extend(bad);
+        let result = cli(p, &args);
+        assert_eq!(result.status.code(), Some(2), "{bad:?}");
+        assert!(result.stdout.is_empty());
+        assert_eq!(fs::read_dir(p).unwrap().count(), 2);
+    }
+}
+
+#[test]
+fn escaped_column_metadata_must_fit_the_html_budget_before_publishing() {
+    let dir = tempdir().unwrap();
+    let p = dir.path();
+    // A million '<' characters expand to six million bytes in the script
+    // element. The header alone fits, but both names in the pair do not.
+    let name = "<".repeat(1_000_000);
+    fs::write(p.join("a"), format!("id,{name}\n1,ok\n")).unwrap();
+    fs::write(p.join("b"), format!("code,{name}\n1,ok\n")).unwrap();
+    let mut args = vec![
+        "compare",
+        "a",
+        "b",
+        "-k",
+        "id",
+        "--map",
+        "id",
+        "code",
+        "--html",
+        "out.html",
+        "--temp-dir",
+        ".",
+        "--json",
+    ];
+    for csv in [false, true] {
+        if csv {
+            args.extend(["--csv", "out.csv"]);
+        }
+        let out = cli(p, &args);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("16 MiB") && err.contains("列范围"), "{err}");
+        assert_eq!(fs::read_dir(p).unwrap().count(), 2);
+    }
 }

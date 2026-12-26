@@ -60,8 +60,38 @@ struct Header<'a> {
     headers: &'a [String],
     keys: &'a [String],
     scope: Option<Kind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    column_scope: Option<&'a reconcile::ColumnScope>,
     summary: reconcile::Summary,
     total: u64,
+}
+
+fn header_buffer(comparison: &Comparison, scope: Option<Kind>) -> Result<RecordBuffer> {
+    // Reserve space for the array delimiters and final truncation flag.
+    let mut buf = RecordBuffer {
+        data: Vec::new(),
+        remaining: MAX_REPORT_BYTES - 64,
+    };
+    let summary = comparison.summary;
+    serde_json::to_writer(
+        &mut buf,
+        &Header {
+            version: 1,
+            headers: &comparison.headers,
+            keys: &comparison.keys,
+            scope,
+            column_scope: comparison.column_scope.as_ref(),
+            summary,
+            total: summary.count(scope),
+        },
+    )
+    .context("HTML 报告表头或列范围超出 16 MiB 数据限额，请使用 CSV 导出")?;
+    Ok(buf)
+}
+
+/// Validate the escaped header against the same budget used for the rows.
+pub fn validate_html_header(comparison: &Comparison, scope: Option<Kind>) -> Result<()> {
+    header_buffer(comparison, scope).map(drop)
 }
 
 fn check(cancel: &AtomicBool) -> Result<()> {
@@ -87,6 +117,7 @@ pub fn export_html(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    let mut buf = header_buffer(comparison, scope)?;
     let mut temp = NamedTempFile::new_in(folder).context("无法在所选目录创建报告")?;
     let summary = comparison.summary;
     let total = summary.count(scope);
@@ -102,22 +133,6 @@ pub fn export_html(
     {
         let mut out = BufWriter::new(temp.as_file_mut());
         out.write_all(before.as_bytes())?;
-        let mut buf = RecordBuffer {
-            data: Vec::new(),
-            remaining: MAX_REPORT_BYTES - 64,
-        };
-        serde_json::to_writer(
-            &mut buf,
-            &Header {
-                version: 1,
-                headers: &comparison.headers,
-                keys: &comparison.keys,
-                scope,
-                summary,
-                total,
-            },
-        )
-        .context("报告表头过大，请使用 CSV 导出")?;
         // Append the records to the serialized object without building an
         // in-memory copy of the whole report.
         ensure!(buf.data.pop() == Some(b'}'), "报告结构错误");
