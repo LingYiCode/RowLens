@@ -663,3 +663,92 @@ fn limits_record_size_and_column_count() {
         f.ensure_clean();
     }
 }
+
+#[test]
+fn ordered_reversed_and_shuffled_runs_preserve_both_source_positions() {
+    use std::fmt::Write;
+
+    const N: usize = 3600;
+    let text = "茶".repeat(92); // Multiple runs per input at the 1 MiB test budget.
+    for (interleaved, descending) in [(true, false), (false, true), (false, false)] {
+        let mut left = String::from("订单,行号,值\n");
+        let mut right = String::from("值,行号,订单\n");
+        // Index directly by the known numeric key, independent of the external sort.
+        let mut expected = vec![(None, None); if interleaved { N * 2 } else { N }];
+        for i in 0..N {
+            let (l, r) = if interleaved {
+                (i * 2, i * 2 + 1)
+            } else if descending {
+                (N - 1 - i, N - 1 - i)
+            } else {
+                (i, i * 797 % N)
+            };
+            writeln!(left, "{:05},{},原{text}", l / 4, l % 4).unwrap();
+            writeln!(right, "新{text},{},{:05}", r % 4, r / 4).unwrap();
+            expected[l].0 = Some(i as u64 + 2);
+            expected[r].1 = Some(i as u64 + 2);
+        }
+        let f = Fixture::with_keys(left, right, &["订单", "行号"]);
+        let c = f.run();
+        assert_eq!(c.summary.total_differences(), expected.len() as u64);
+        let mut offset = 0;
+        while offset < expected.len() {
+            let page = c.page(None, offset as u64, 256).unwrap();
+            assert!(!page.is_empty());
+            for diff in page {
+                let (l, r) = expected[offset];
+                assert_eq!(diff.left.map(|row| row.record), l);
+                assert_eq!(diff.right.map(|row| row.record), r);
+                let kind = match (l, r) {
+                    (Some(_), Some(_)) => Kind::Changed,
+                    (Some(_), None) => Kind::Removed,
+                    (None, Some(_)) => Kind::Added,
+                    _ => unreachable!(),
+                };
+                assert_eq!(diff.kind, kind);
+                offset += 1;
+            }
+        }
+        for id in [0, 257, 888] {
+            let key = [format!("{id:05}"), "2".to_string()];
+            assert_eq!(
+                c.find_key(None, &key[..1]).unwrap(),
+                Some(id * 4..id * 4 + 4)
+            );
+            assert_eq!(
+                c.find_key(None, &key).unwrap(),
+                Some(id * 4 + 2..id * 4 + 3)
+            );
+        }
+        drop(c);
+        f.ensure_clean();
+    }
+}
+
+#[test]
+fn duplicate_composite_key_spans_ordered_files_with_blank_and_bad_width_neighbors() {
+    let duplicates = format!("001,2,{}\n", "a".repeat(300)).repeat(4200);
+    let f = Fixture::with_keys(
+        format!("订单,行号,值\n,0,x\n{duplicates}002,2\n003,2,z\n"),
+        "值,行号,订单\ny,0,\nq,2,001\nv,2,002\nz,2,003\n",
+        &["订单", "行号"],
+    );
+    let c = f.run();
+    assert_eq!(c.summary.conflicts, 4205);
+    assert_eq!(c.summary.unchanged, 1);
+    let kind = Some(Kind::Conflict);
+    assert_eq!(c.find_key(kind, &[String::new()]).unwrap(), Some(0..2));
+    assert_eq!(
+        c.find_key(kind, &["001".into(), "2".into()]).unwrap(),
+        Some(2..4203)
+    );
+    assert_eq!(c.find_key(kind, &["002".into()]).unwrap(), Some(4203..4205));
+    for offset in [2, 2100, 2500, 4201] {
+        let row = c.page(kind, offset, 1).unwrap().pop().unwrap();
+        assert_eq!(row.left.unwrap().record, offset + 1);
+    }
+    let peer = c.page(kind, 4202, 1).unwrap().pop().unwrap();
+    assert_eq!(peer.right.unwrap().record, 3);
+    drop(c);
+    f.ensure_clean();
+}

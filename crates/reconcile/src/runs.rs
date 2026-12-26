@@ -17,10 +17,47 @@ use crate::{Error, Result, check_cancel};
 
 const MAX_FAN_IN: usize = 48;
 
-pub(crate) struct Run {
+struct Run {
     path: TempPath,
     rows: u64,
     plain_crc: Option<u32>,
+}
+
+// Disjoint sorted files are already one ordered sequence. Keep at most
+// two endpoint tags for the latest sequence, regardless of the file count.
+type Chain = VecDeque<Run>;
+const MAX_ENDPOINT: usize = 64 << 10;
+
+#[derive(Default)]
+struct Schedule {
+    chains: VecDeque<Chain>,
+    endpoints: Option<(Vec<u8>, Vec<u8>)>,
+}
+
+impl Schedule {
+    fn add(&mut self, run: Run, first: &[u8], last: &[u8]) {
+        if first.len().max(last.len()) > MAX_ENDPOINT {
+            self.endpoints = None;
+        } else {
+            // Compare complete tags, including side and record number. This
+            // keeps duplicate keys contiguous and source rows in stable order.
+            if let (Some(chain), Some((lo, hi))) = (self.chains.back_mut(), self.endpoints.as_mut())
+            {
+                if first > hi.as_slice() {
+                    chain.push_back(run);
+                    *hi = last.to_vec();
+                    return;
+                }
+                if last < lo.as_slice() {
+                    chain.push_front(run);
+                    *lo = first.to_vec();
+                    return;
+                }
+            }
+            self.endpoints = Some((first.to_vec(), last.to_vec()));
+        }
+        self.chains.push_back([run].into());
+    }
 }
 
 fn new_file(dir: &Path, rows: u64, packed: bool) -> Result<(blocks::Writer<Transfer>, Run)> {
@@ -59,7 +96,7 @@ pub(crate) struct Sorter<'a> {
     dir: &'a Path,
     arena: Vec<u8>,
     slots: Vec<Slot>,
-    runs: VecDeque<Run>,
+    schedule: Schedule,
     max_tag: usize,
 }
 
@@ -80,7 +117,7 @@ impl<'a> Sorter<'a> {
             dir,
             arena,
             slots,
-            runs: VecDeque::new(),
+            schedule: Schedule::default(),
             max_tag: 0,
         })
     }
@@ -97,7 +134,7 @@ impl<'a> Sorter<'a> {
             let (mut writer, mut run) = new_file(self.dir, 1, blocks::worthwhile(&packet.cells))?;
             write_packet(&mut writer, packet)?;
             run.plain_crc = blocks::finish(writer)?;
-            self.runs.push_back(run);
+            self.schedule.add(run, &packet.tag, &packet.tag);
             return Ok(());
         }
         let start = self.arena.len() as u32;
@@ -129,7 +166,11 @@ impl<'a> Sorter<'a> {
             }
         }
         run.plain_crc = blocks::finish(writer)?;
-        self.runs.push_back(run);
+        self.schedule.add(
+            run,
+            self.slots[0].key(&self.arena),
+            self.slots[self.slots.len() - 1].key(&self.arena),
+        );
         self.slots.clear();
         self.arena.clear();
         Ok(())
@@ -138,15 +179,18 @@ impl<'a> Sorter<'a> {
     pub(crate) fn finish(mut self, cancel: &AtomicBool) -> Result<Plan> {
         self.flush(cancel)?;
         let fan_in = ((16 << 20) / self.max_tag.max(1)).clamp(2, MAX_FAN_IN);
-        Ok(Plan {
-            runs: self.runs,
-            fan_in,
-        })
+        let mut runs = self.schedule.chains;
+        if runs.len() > fan_in {
+            // Prefer compacting short sequences before rewriting a long,
+            // already sorted input alongside a disordered peer.
+            runs.make_contiguous().sort_unstable_by_key(Chain::len);
+        }
+        Ok(Plan { runs, fan_in })
     }
 }
 
 pub(crate) struct Plan {
-    runs: VecDeque<Run>,
+    runs: VecDeque<Chain>,
     fan_in: usize,
 }
 
@@ -154,7 +198,11 @@ impl Plan {
     // Simulate the same queue as compact() so progress is monotonic, even
     // when many small chunks must make additional passes.
     pub(crate) fn total_work(&self) -> u64 {
-        let mut sizes: VecDeque<_> = self.runs.iter().map(|r| r.rows).collect();
+        let mut sizes: VecDeque<_> = self
+            .runs
+            .iter()
+            .map(|chain| chain.iter().map(|r| r.rows).sum::<u64>())
+            .collect();
         let mut work = sizes.iter().sum::<u64>();
         while sizes.len() > self.fan_in {
             let count = self.fan_in.min(sizes.len() - self.fan_in + 1);
@@ -176,8 +224,8 @@ impl Plan {
             let inputs: Vec<_> = self.runs.drain(..count).collect();
             let (mut output, mut run) = new_file(
                 dir,
-                inputs.iter().map(|r| r.rows).sum(),
-                inputs.iter().any(|r| r.plain_crc.is_none()),
+                inputs.iter().flatten().map(|r| r.rows).sum(),
+                inputs.iter().flatten().any(|r| r.plain_crc.is_none()),
             )?;
             let mut stream = Stream::open(inputs)?;
             while stream.read(&mut record)? {
@@ -185,7 +233,7 @@ impl Plan {
                 write_packet(&mut output, &record)?;
             }
             run.plain_crc = blocks::finish(output)?;
-            self.runs.push_back(run);
+            self.runs.push_back([run].into());
         }
         Stream::open(self.runs.into())
     }
@@ -214,33 +262,43 @@ pub(crate) struct Stream {
     heap: BinaryHeap<Head>,
     // Heap entries use stable slot indices even after a source is exhausted.
     sources: Vec<Option<Source>>,
+    pending: Vec<Chain>,
 }
 
 impl Stream {
-    fn open(runs: Vec<Run>) -> Result<Self> {
+    fn open(runs: Vec<Chain>) -> Result<Self> {
         let mut s = Self {
             heap: BinaryHeap::new(),
             sources: Vec::with_capacity(runs.len()),
+            pending: runs,
         };
-        for (i, run) in runs.into_iter().enumerate() {
-            s.sources.push(Some(Source::open(run)?));
+        for i in 0..s.pending.len() {
+            s.sources.push(None);
             s.read_head(i, Vec::new())?;
         }
         Ok(s)
     }
 
     fn read_head(&mut self, idx: usize, mut tag: Vec<u8>) -> Result<()> {
-        let source = self.sources[idx].as_mut().ok_or_else(bad_index)?;
+        let slot = &mut self.sources[idx];
         // Release only after consuming every expected packet and verifying the
         // stream checksum and end of file, including a trailing partial block.
-        if source.run.rows == 0 {
+        if let Some(source) = slot
+            && source.run.rows == 0
+        {
             if !source.reader.is_empty()? {
                 return Err(bad_index());
             }
-            self.sources[idx] = None;
-            return Ok(());
+            *slot = None;
         }
-        source.run.rows -= 1;
+        if slot.is_none() {
+            let Some(run) = self.pending[idx].pop_front() else {
+                return Ok(());
+            };
+            *slot = Some(Source::open(run)?);
+        }
+        let source = slot.as_mut().ok_or_else(bad_index)?;
+        source.run.rows = source.run.rows.checked_sub(1).ok_or_else(bad_index)?;
         let reader = &mut source.reader;
         let mut sizes = [0u8; 8];
         reader.read_exact(&mut sizes)?;
@@ -292,13 +350,59 @@ mod tests {
     }
 
     #[test]
+    fn chains_only_nonoverlapping_intervals_and_opens_one_file_per_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut schedule = Schedule::default();
+        for id in [3, 5, 4, 2, 1] {
+            let tag = [id; TAG_SUFFIX + 5];
+            schedule.add(one(dir.path(), id, id % 2 == 0), &tag, &tag);
+        }
+        assert_eq!(
+            schedule.chains.iter().map(Chain::len).collect::<Vec<_>>(),
+            [2, 3]
+        );
+        let plan = Plan {
+            runs: schedule.chains,
+            fan_in: 2,
+        };
+        assert_eq!(plan.total_work(), 5);
+        let mut stream = plan
+            .compact(dir.path(), || {
+                panic!("disjoint files should not be rewritten")
+            })
+            .unwrap();
+        assert_eq!(stream.sources.len(), 2);
+        let mut packet = Packet::default();
+        for id in 1..=5 {
+            assert!(stream.read(&mut packet).unwrap());
+            assert_eq!(packet.cells[0], id);
+            assert_eq!(dir.path().read_dir().unwrap().count(), (5 - id) as usize);
+        }
+        assert!(!stream.read(&mut packet).unwrap());
+    }
+
+    #[test]
+    fn a_wide_endpoint_closes_the_sequence_without_retaining_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut schedule = Schedule::default();
+        schedule.add(one(dir.path(), 1, true), &[1], &[1]);
+        let long = vec![2; MAX_ENDPOINT + 1];
+        schedule.add(one(dir.path(), 2, false), &long, &long);
+        assert!(schedule.endpoints.is_none());
+        schedule.add(one(dir.path(), 3, false), &[3], &[3]);
+        assert_eq!(schedule.chains.len(), 3);
+        drop(schedule);
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
     fn exhausts_and_closes_each_source_before_releasing_its_own_file() {
         let dir = tempfile::tempdir().unwrap();
         let keep = dir.path().join("unrelated");
         std::fs::write(&keep, b"untouched").unwrap();
         let runs = [3, 1, 2].map(|id| one(dir.path(), id, id % 2 == 1));
         let paths = runs.each_ref().map(|run| run.path.to_path_buf());
-        let mut stream = Stream::open(runs.into()).unwrap();
+        let mut stream = Stream::open(runs.map(|run| [run].into()).into()).unwrap();
         let mut packet = Packet::default();
         assert!(paths.iter().all(|p| p.exists()));
         for (i, idx) in [1, 2, 0].into_iter().enumerate() {
@@ -316,7 +420,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut bad = one(dir.path(), 1, false);
         bad.plain_crc = bad.plain_crc.map(|crc| crc ^ 1);
-        let mut stream = Stream::open(vec![bad, one(dir.path(), 2, true)]).unwrap();
+        let mut stream =
+            Stream::open(vec![[bad].into(), [one(dir.path(), 2, true)].into()]).unwrap();
         assert!(stream.read(&mut Packet::default()).is_err());
         assert_eq!(dir.path().read_dir().unwrap().count(), 2);
         drop(stream);
@@ -330,8 +435,8 @@ mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 let mut run = one(dir.path(), 7, packed);
                 run.rows = claimed;
-                let result =
-                    Stream::open(vec![run]).and_then(|mut s| s.read(&mut Packet::default()));
+                let result = Stream::open(vec![[run].into()])
+                    .and_then(|mut s| s.read(&mut Packet::default()));
                 assert!(result.is_err());
                 assert_eq!(dir.path().read_dir().unwrap().count(), 0);
             }
@@ -344,7 +449,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let plan = Plan {
                 runs: [3, 1, 2, 5, 4]
-                    .map(|id| one(dir.path(), id, id % 2 == 1))
+                    .map(|id| [one(dir.path(), id, id % 2 == 1)].into())
                     .into(),
                 fan_in: 2,
             };
