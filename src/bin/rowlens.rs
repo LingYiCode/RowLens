@@ -1,12 +1,10 @@
 //! Batch client. Machine-readable output goes to stdout, progress to stderr.
+mod interrupt;
+
 use std::{
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
 };
 
 use anyhow::{Context, Result, ensure};
@@ -336,10 +334,7 @@ fn run(mut options: Options, selection: Selection, params: Params) -> Result<Exi
     }
     options.temp_dir = params.temp_dir;
     options.memory_mib = params.memory_mib as usize;
-    let cancel = Arc::new(AtomicBool::new(false));
-    let signal = cancel.clone();
-    ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))
-        .context("无法监听中断信号")?;
+    let cancel = &interrupt::CANCELLED;
     let interactive = io::stderr().is_terminal() && !params.json;
     let progress = |p: Progress| {
         if interactive {
@@ -349,12 +344,13 @@ fn run(mut options: Options, selection: Selection, params: Params) -> Result<Exi
                 Phase::Merge => "对齐记录",
                 Phase::Export => "写入结果",
             };
-            eprint!("\r{label} {:>5.1}%    ", p.fraction() * 100.0);
+            // A terminal hangup can also close stderr during cancellation.
+            let _ = write!(io::stderr(), "\r{label} {:>5.1}%    ", p.fraction() * 100.0);
         }
     };
     let data = match selection {
-        Selection::Manual(rules) => compare_with_rules(&options, &rules, &cancel, progress)?,
-        Selection::Saved(profile) => compare_with_profile(&options, &profile, &cancel, progress)?,
+        Selection::Manual(rules) => compare_with_rules(&options, &rules, cancel, progress)?,
+        Selection::Saved(profile) => compare_with_profile(&options, &profile, cancel, progress)?,
     };
     let kind = params.kind.map(Kind::from);
     // Reject an oversized HTML audit header before publishing either export.
@@ -362,15 +358,15 @@ fn run(mut options: Options, selection: Selection, params: Params) -> Result<Exi
         report::validate_html_header(&data, kind)?;
     }
     if let Some(output) = params.csv {
-        data.export_csv(&output, kind, true, &cancel, progress)
+        data.export_csv(&output, kind, true, cancel, progress)
             .with_context(|| format!("写入 CSV 失败，目标为 {}", output.display()))?;
     }
     if let Some(output) = params.html {
-        report::export_html(&data, &output, kind, &cancel, progress)
+        report::export_html(&data, &output, kind, cancel, progress)
             .with_context(|| format!("写入 HTML 失败，目标为 {}", output.display()))?;
     }
     if interactive {
-        eprintln!("\r对账完成             ");
+        let _ = writeln!(io::stderr(), "\r对账完成             ");
     }
     print_summary(&data, params.json)?;
     Ok(
@@ -410,7 +406,9 @@ fn rule_command(action: RuleCommand) -> Result<ExitCode> {
         } => {
             let (left, right, columns) = settings.inputs(before, after);
             let profile = RuleSet::from_files(&left, &right, &keys, &columns)?;
-            profile.save(&out).context("保存规则文件失败")?;
+            profile
+                .save_with_cancel(&out, &interrupt::CANCELLED)
+                .context("保存规则文件失败")?;
             (profile, "规则已保存")
         }
         RuleCommand::Check {
@@ -447,6 +445,19 @@ fn rule_command(action: RuleCommand) -> Result<ExitCode> {
 }
 
 fn execute(command: Command) -> Result<ExitCode> {
+    // Install before even the demo directory is created. Read-only commands
+    // have no scratch or output files and retain their usual signal behavior.
+    if matches!(command, Command::Compare { .. } | Command::Demo { .. })
+        || cfg!(unix)
+            && matches!(
+                command,
+                Command::Rules {
+                    action: RuleCommand::Save { .. }
+                }
+            )
+    {
+        interrupt::install().context("无法监听中断信号")?;
+    }
     match command {
         Command::Inspect {
             file,
@@ -517,12 +528,12 @@ fn main() -> ExitCode {
         Err(err) => {
             let message = terminal_text(&format!("{err:#}"));
             if reconcile::storage_full(err.as_ref()) {
-                eprintln!("行鉴：{storage_hint}\n{message}");
+                let _ = writeln!(io::stderr(), "行鉴：{storage_hint}\n{message}");
             } else {
-                eprintln!("行鉴：{message}");
+                let _ = writeln!(io::stderr(), "行鉴：{message}");
             }
             match err.downcast_ref::<reconcile::Error>() {
-                Some(reconcile::Error::Cancelled) => ExitCode::from(130),
+                Some(reconcile::Error::Cancelled) => interrupt::status(),
                 _ => ExitCode::from(2),
             }
         }

@@ -4388,10 +4388,12 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "libc",
  "reconcile",
  "rfd",
  "serde",
  "serde_json",
+ "signal-hook-registry",
  "tempfile",
 ]
 

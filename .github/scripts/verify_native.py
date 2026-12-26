@@ -9,8 +9,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
+import time
 
 
 # Resolve fixtures from the checkout even when testing an extracted package.
@@ -204,6 +207,53 @@ def verify_rules(binary, folder):
         expect("no partial exports", {p.name for p in root.iterdir()}, {"a", "b", name})
 
 
+def verify_interrupts(binary, folder):
+    # Set dispositions in a child, never in the CI runner. exec keeps the same
+    # PID so the signal only targets this test's CLI after its workspace exists.
+    launch = """import os, signal, sys
+signal.signal(int(sys.argv[1]), signal.SIG_IGN if sys.argv[2] == 'ignore' else signal.SIG_DFL)
+os.execv(sys.argv[3], sys.argv[3:])
+"""
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        scratch = root / "scratch"
+        scratch.mkdir()
+        source = root / "a.csv"
+        with source.open("w", encoding="utf-8") as f:
+            f.write("id,v\n")
+            for i in range(250_000):
+                f.write(f"{i:06},x\n")
+        size = source.stat().st_size
+        for sig, disposition in [(signal.SIGINT, "default"), (signal.SIGTERM, "default"),
+                                 (signal.SIGHUP, "default"), (signal.SIGHUP, "ignore")]:
+            args = [sys.executable, "-c", launch, str(int(sig)), disposition, binary,
+                    "compare", "a.csv", "a.csv", "-k", "id", "--memory-mib", "1",
+                    "--temp-dir", "scratch", "--csv", "out.csv", "--json"]
+            with subprocess.Popen(args, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as job:
+                try:
+                    deadline = time.monotonic() + 20
+                    while not any(scratch.iterdir()):
+                        if job.poll() is not None or time.monotonic() >= deadline:
+                            raise AssertionError(f"{sig.name}: CLI did not create a workspace")
+                        time.sleep(0.002)
+                    job.send_signal(sig)
+                    job.send_signal(sig)
+                    out, _ = job.communicate(timeout=30)
+                finally:
+                    if job.poll() is None:
+                        job.kill()
+            expect("scratch cleanup", list(scratch.iterdir()), [])
+            expect("source unchanged", source.stat().st_size, size)
+            if disposition == "ignore":
+                expect("inherited ignored hangup", job.returncode, 0)
+                expect("completed rows", json.loads(out)["unchanged"], 250_000)
+                (root / "out.csv").unlink()
+            else:
+                expect(f"{sig.name} exit", job.returncode, 128 + sig)
+                expect("no partial summary", out, b"")
+            expect("no partial exports", {p.name for p in root.iterdir()}, {"a.csv", "scratch"})
+
+
 def verify_cli(binary, folder):
     def run(*args):
         return subprocess.check_output(
@@ -243,6 +293,8 @@ def verify_cli(binary, folder):
     verify_column_scope(folder, run)
     verify_rules(binary, folder)
     verify_encodings(binary, folder)
+    if os.name == "posix" and binary.suffix != ".exe":
+        verify_interrupts(binary, folder)
     expect("working directory entries", {path.name for path in folder.iterdir()},
            {"原 表.csv", "新 表.tsv", "示例.csv", "示例.html", "差异.csv", "差异.html",
             "column_scope_before.csv", "column_scope_after.csv", "scope.json", "scope.csv", "scope.html",
