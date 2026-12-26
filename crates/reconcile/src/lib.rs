@@ -181,6 +181,7 @@ pub struct Comparison {
     pub headers: Vec<String>,
     pub keys: Vec<String>,
     pub summary: Summary,
+    key_columns: Vec<usize>,
     storage: tempfile::TempDir,
 }
 
@@ -202,6 +203,18 @@ impl Comparison {
     /// Pages stop at the requested size or the page memory limit, whichever comes first.
     pub fn page(&self, kind: Option<Kind>, offset: u64, limit: usize) -> Result<Vec<Difference>> {
         report::page(self, kind, offset, limit)
+    }
+
+    /// Locate exact text values for one or more leading columns of [Self::keys].
+    /// Empty strings match empty fields. Omitted trailing columns match any value.
+    /// The returned half-open range uses the same filter and offsets as [Self::page].
+    /// Returns `None` for no match and an error for zero or too many columns.
+    pub fn find_key(
+        &self,
+        kind: Option<Kind>,
+        values: &[String],
+    ) -> Result<Option<std::ops::Range<u64>>> {
+        report::find_key(self, kind, values)
     }
 
     /// Stream records to a new UTF-8 BOM CSV. Refuses to overwrite existing paths.

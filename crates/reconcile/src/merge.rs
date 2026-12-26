@@ -157,6 +157,7 @@ pub(crate) fn compare(
     Ok(Comparison {
         headers: left.headers,
         keys: options.keys.clone(),
+        key_columns: layout.keys,
         summary,
         storage,
     })

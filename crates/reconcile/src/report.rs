@@ -1,8 +1,10 @@
 //! A single disk spool stores the values. Five offset streams allow seeking to
 //! any page of the combined list or one category without replaying prior rows.
 
+use std::cmp::Ordering;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -139,29 +141,51 @@ struct Reader {
     columns: usize,
 }
 
+struct Entry {
+    kind: Kind,
+    flags: u8,
+    left_id: u64,
+    right_id: u64,
+    left_len: usize,
+    right_len: usize,
+}
+
 impl Reader {
     fn open(c: &Comparison, kind: Option<Kind>, offset: u64) -> Result<Self> {
+        let mut reader = Self::with_buffers(c, kind, 128 << 10, 32 << 10)?;
+        reader.seek(offset)?;
+        Ok(reader)
+    }
+
+    fn with_buffers(c: &Comparison, kind: Option<Kind>, data: usize, idx: usize) -> Result<Self> {
         let dir = c.storage.path();
-        let mut idx = File::open(dir.join(format!("{}.idx", index(kind))))?;
-        idx.seek(SeekFrom::Start(
-            offset.checked_mul(8).ok_or_else(bad_index)?,
-        ))?;
         Ok(Self {
-            data: BufReader::with_capacity(128 << 10, File::open(dir.join("rows"))?),
-            idx: BufReader::with_capacity(32 << 10, idx),
+            data: BufReader::with_capacity(data, File::open(dir.join("rows"))?),
+            idx: BufReader::with_capacity(
+                idx,
+                File::open(dir.join(format!("{}.idx", index(kind))))?,
+            ),
             position: 0,
             scratch: Vec::new(),
             columns: c.headers.len(),
         })
     }
 
-    fn next(&mut self) -> Result<(Difference, usize)> {
+    fn seek(&mut self, offset: u64) -> Result<()> {
+        self.idx.seek(SeekFrom::Start(
+            offset.checked_mul(8).ok_or_else(bad_index)?,
+        ))?;
+        Ok(())
+    }
+
+    fn read_entry(&mut self) -> Result<Entry> {
         let mut offset = [0u8; 8];
         self.idx.read_exact(&mut offset)?;
         let start = u64::from_le_bytes(offset);
         if start != self.position {
-            self.data
-                .seek_relative(start as i64 - self.position as i64)?;
+            let distance = i64::try_from(i128::from(start) - i128::from(self.position))
+                .map_err(|_| bad_index())?;
+            self.data.seek_relative(distance)?;
         }
         let mut prefix = [0u8; PREFIX];
         self.data.read_exact(&mut prefix)?;
@@ -178,9 +202,34 @@ impl Reader {
         if left_len + right_len == 0 {
             return Err(bad_index());
         }
-        self.scratch.resize(left_len + right_len, 0);
+        self.position = start + PREFIX as u64;
+        Ok(Entry {
+            kind,
+            flags: prefix[1],
+            left_id,
+            right_id,
+            left_len,
+            right_len,
+        })
+    }
+
+    fn read_cells(&mut self, len: usize) -> Result<()> {
+        self.scratch.resize(len, 0);
         self.data.read_exact(&mut self.scratch)?;
-        self.position = start + (PREFIX + self.scratch.len()) as u64;
+        self.position += len as u64;
+        Ok(())
+    }
+
+    fn next(&mut self) -> Result<(Difference, usize)> {
+        let Entry {
+            kind,
+            flags,
+            left_id,
+            right_id,
+            left_len,
+            right_len,
+        } = self.read_entry()?;
+        self.read_cells(left_len + right_len)?;
         let (a, b) = self.scratch.split_at(left_len);
         let left = (left_id != 0)
             .then(|| pack::decode(a, left_id, self.columns))
@@ -198,7 +247,7 @@ impl Reader {
         }
         let issue = if kind == Kind::Conflict {
             let raw = if a.is_empty() { b } else { a };
-            describe_issue(raw, prefix[1], self.columns)
+            describe_issue(raw, flags, self.columns)
         } else {
             String::new()
         };
@@ -223,6 +272,78 @@ impl Reader {
             charge,
         ))
     }
+}
+
+pub(crate) fn find_key(
+    c: &Comparison,
+    kind: Option<Kind>,
+    values: &[String],
+) -> Result<Option<Range<u64>>> {
+    if values.is_empty() || values.len() > c.key_columns.len() {
+        return Err(Error::Invalid(format!(
+            "请按主键顺序提供 1 至 {} 个值",
+            c.key_columns.len()
+        )));
+    }
+    let count = c.summary.count(kind);
+    if count == 0 {
+        return Ok(None);
+    }
+    // Random probes need a single offset and one side of a row. Both sides
+    // of a changed pair have the same key, and additions have no left bytes.
+    let mut reader = Reader::with_buffers(c, kind, 4096, 8)?;
+    equal_range(count, |index| {
+        reader.seek(index)?;
+        let entry = reader.read_entry()?;
+        let len = if entry.left_len > 0 {
+            entry.left_len
+        } else {
+            entry.right_len
+        };
+        // Most keys fit in the page already read with the header. Avoid
+        // fetching megabytes of unrelated trailing columns on every probe.
+        let buf = reader.data.fill_buf()?;
+        let available = &buf[..len.min(buf.len())];
+        if let Some(order) = pack::compare_key(available, &c.key_columns, values) {
+            return Ok(order);
+        }
+        reader.read_cells(len)?;
+        pack::compare_key(&reader.scratch, &c.key_columns, values).ok_or_else(bad_index)
+    })
+}
+
+fn equal_range(
+    count: u64,
+    mut compare: impl FnMut(u64) -> Result<Ordering>,
+) -> Result<Option<Range<u64>>> {
+    let mut lo = 0;
+    let mut hi = count;
+    let mut upper = None;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        match compare(mid)? {
+            Ordering::Less => lo = mid + 1,
+            Ordering::Greater => hi = mid,
+            Ordering::Equal => {
+                // The first hit splits the remaining work into disjoint
+                // searches for the two boundaries, even for huge groups.
+                upper.get_or_insert(mid + 1..hi);
+                hi = mid;
+            }
+        }
+    }
+    let Some(mut bounds) = upper else {
+        return Ok(None);
+    };
+    while bounds.start < bounds.end {
+        let mid = bounds.start + (bounds.end - bounds.start) / 2;
+        if compare(mid)?.is_gt() {
+            bounds.end = mid;
+        } else {
+            bounds.start = mid + 1;
+        }
+    }
+    Ok(Some(lo..bounds.start))
 }
 
 fn describe_issue(raw: &[u8], flags: u8, expected: usize) -> String {
@@ -376,4 +497,36 @@ pub(crate) fn export(
     status.finish()?;
     temporary.persist_noclobber(path).map_err(|e| e.error)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_boundaries_need_only_logarithmic_probes_for_huge_groups() {
+        let count = 1_000_000_000_000;
+        for group in [
+            0..count,
+            17..count - 5,
+            0..1,
+            count - 1..count,
+            count..count,
+        ] {
+            let mut probes = 0;
+            let result = equal_range(count, |index| {
+                probes += 1;
+                assert!(index < count && probes <= 80);
+                Ok(if index < group.start {
+                    Ordering::Less
+                } else if index >= group.end {
+                    Ordering::Greater
+                } else {
+                    Ordering::Equal
+                })
+            })
+            .unwrap();
+            assert_eq!(result, (!group.is_empty()).then_some(group));
+        }
+    }
 }

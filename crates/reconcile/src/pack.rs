@@ -77,6 +77,49 @@ pub(crate) fn width(cells: &[u8]) -> usize {
     u16::from_le_bytes([cells[0], cells[1]]) as usize
 }
 
+fn take_field<'a>(buf: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let mut len = 0usize;
+    for shift in [0, 7, 14, 21] {
+        let (&b, rest) = buf.split_first()?;
+        *buf = rest;
+        len |= ((b & 127) as usize) << shift;
+        if b & 128 == 0 {
+            let (value, rest) = buf.split_at_checked(len)?;
+            *buf = rest;
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// A partial row can suffice for a decision. Return None if a required field
+/// is incomplete so the caller can retry with the entire payload.
+pub(crate) fn compare_key(
+    cells: &[u8],
+    columns: &[usize],
+    values: &[String],
+) -> Option<std::cmp::Ordering> {
+    // Columns may appear in a different order from the sort key. Borrow fields
+    // up to the last requested column without decoding the rest of the row.
+    let mut buf = cells.get(3..)?;
+    let mut fields = Vec::new();
+    for (&column, value) in columns.iter().zip(values) {
+        while fields.len() <= column {
+            fields.push(take_field(&mut buf)?);
+        }
+        let field = fields[column];
+        // Packet::encode orders each component by big-endian byte length first.
+        let order = field
+            .len()
+            .cmp(&value.len())
+            .then_with(|| field.cmp(value.as_bytes()));
+        if !order.is_eq() {
+            return Some(order);
+        }
+    }
+    Some(std::cmp::Ordering::Equal)
+}
+
 pub(crate) fn decode(cells: &[u8], record: u64, expected: usize) -> Result<Row> {
     let count = width(cells).max(expected);
     if count > MAX_COLUMNS {
@@ -85,25 +128,8 @@ pub(crate) fn decode(cells: &[u8], record: u64, expected: usize) -> Result<Row> 
     let mut buf = &cells[3..];
     let mut values = Vec::with_capacity(count);
     for _ in 0..count {
-        let mut len = 0usize;
-        let mut shift = 0;
-        loop {
-            let Some((&b, rest)) = buf.split_first() else {
-                return Err(bad_index());
-            };
-            buf = rest;
-            len |= ((b & 127) as usize) << shift;
-            if b & 128 == 0 {
-                break;
-            }
-            shift += 7;
-            if shift > 21 {
-                return Err(bad_index());
-            }
-        }
-        let (value, rest) = buf.split_at_checked(len).ok_or_else(bad_index)?;
+        let value = take_field(&mut buf).ok_or_else(bad_index)?;
         values.push(String::from_utf8(value.to_vec()).map_err(|_| bad_index())?);
-        buf = rest;
     }
     if !buf.is_empty() {
         return Err(bad_index());

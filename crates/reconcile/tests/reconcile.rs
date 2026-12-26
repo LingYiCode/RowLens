@@ -258,6 +258,109 @@ fn supports_quoted_empty_single_column_keys_without_ignoring_them() {
     assert_eq!(result.summary.unchanged, 0);
 }
 
+#[test]
+fn finds_empty_and_repeated_keys_but_rejects_invalid_query_width() {
+    let f = Fixture::new(
+        "id,v\n,one\n ,space\nx,1\nx,2\ny,3",
+        "v,id\nmissing\n3,x\n3,y\nadded,z",
+    );
+    let r = f.run();
+    assert!(matches!(r.find_key(None, &[]), Err(Error::Invalid(_))));
+    assert!(matches!(
+        r.find_key(None, &["x".into(), "".into()]),
+        Err(Error::Invalid(_))
+    ));
+    let find = |kind, text: &str| r.find_key(kind, &[text.to_owned()]).unwrap();
+    assert_eq!(find(None, ""), Some(0..2));
+    assert_eq!(find(None, " "), Some(2..3));
+    assert_eq!(find(Some(Kind::Conflict), "x"), Some(3..6));
+    assert_eq!(find(None, "x"), Some(3..6));
+    assert_eq!(find(None, "y"), None); // Unchanged rows have no result offset.
+    assert_eq!(find(None, "z"), Some(6..7));
+    assert_eq!(find(Some(Kind::Added), "z"), Some(0..1));
+    assert_eq!(find(Some(Kind::Removed), "x"), None);
+    assert_eq!(find(Some(Kind::Conflict), "z"), None);
+    let empty_files = Fixture::new("id", "id");
+    let empty = empty_files.run();
+    assert_eq!(empty.find_key(None, &["x".into()]).unwrap(), None);
+}
+
+#[test]
+fn finds_leading_key_columns_in_user_order_with_filter_relative_offsets() {
+    let f = Fixture::with_keys(
+        "行号,金额,订单\n1,旧,1\n2,旧,1\n3,旧,001\n1,旧,北京\n23,旧,1\n3,旧,12\n1,旧,京",
+        "订单,行号,金额\n1,1,新\n1,3,新\n北京,1,新\n京,2,新\n1,10,新\n001,4,新",
+        &["订单", "行号"],
+    );
+    let r = f.run();
+    fs::remove_file(&f.opts.left.path).unwrap();
+    fs::remove_file(&f.opts.right.path).unwrap();
+    let find = |kind, text: &[&str]| {
+        let values: Vec<_> = text.iter().map(|s| s.to_string()).collect();
+        r.find_key(kind, &values).unwrap()
+    };
+    // Byte length precedes byte order: 1, 12, 001, 京, 北京. The second
+    // component likewise orders line 3 before line 10.
+    assert_eq!(find(None, &["1"]), Some(0..5));
+    assert_eq!(find(None, &["1", "3"]), Some(2..3));
+    assert_eq!(find(None, &["1", "10"]), Some(3..4));
+    assert_eq!(find(None, &["1", "23"]), Some(4..5));
+    assert_eq!(find(None, &["12", "3"]), Some(5..6));
+    assert_eq!(find(None, &["001"]), Some(6..8));
+    assert_eq!(find(None, &["001", "3"]), Some(6..7));
+    assert_eq!(find(None, &["京"]), Some(8..10));
+    assert_eq!(find(None, &["北京"]), Some(10..11));
+    assert_eq!(find(None, &["北"]), None);
+    assert_eq!(find(None, &["1", "01"]), None);
+    assert_eq!(find(None, &["1", "001"]), None);
+    assert_eq!(find(Some(Kind::Changed), &["北京"]), Some(1..2));
+    assert_eq!(find(Some(Kind::Removed), &["1"]), Some(0..2));
+    assert_eq!(find(Some(Kind::Added), &["1"]), Some(0..2));
+    assert_eq!(find(Some(Kind::Added), &["京", "2"]), Some(3..4));
+    let page = r.page(Some(Kind::Added), 3, 1).unwrap();
+    assert_eq!(page[0].right, Some(row(5, &["2", "新", "京"])));
+}
+
+#[test]
+fn finds_groups_split_across_many_sort_runs() {
+    use std::fmt::Write;
+    let mut right = String::from("line,id\n");
+    for line in (0..8).rev() {
+        for id in (0..8192).rev() {
+            writeln!(right, "{line},{id:04}").unwrap();
+        }
+    }
+    let f = Fixture::with_keys("id,line\n", right, &["id", "line"]);
+    let r = f.run();
+    assert_eq!(r.summary.added, 65_536);
+    for id in [0, 1, 127, 4095, 4096, 4097, 7500, 8191] {
+        let key = [format!("{id:04}"), "7".into()];
+        let offset = id * 8;
+        assert_eq!(
+            r.find_key(None, &key[..1]).unwrap(),
+            Some(offset..offset + 8)
+        );
+        assert_eq!(
+            r.find_key(Some(Kind::Added), &key).unwrap(),
+            Some(offset + 7..offset + 8)
+        );
+    }
+    assert_eq!(r.find_key(None, &["8192".into()]).unwrap(), None);
+    drop(r);
+    f.ensure_clean();
+}
+
+#[test]
+fn finds_multiline_key_after_a_wide_column_across_read_buffers() {
+    let value = "跨行\n单号".repeat(600);
+    let f = Fixture::new(
+        "note,id\n",
+        format!("id,note\n\"{value}\",{}\n1,a\n", "x".repeat(32_768)),
+    );
+    let r = f.run();
+    assert_eq!(r.find_key(None, &[value]).unwrap(), Some(1..2));
+}
+
 fn read_csv(path: &Path) -> Vec<csv::StringRecord> {
     csv::Reader::from_path(path)
         .unwrap()
@@ -430,6 +533,10 @@ fn cancellation_after_spilling_and_failed_export_do_not_leave_partial_files() {
     let result = f.run();
     assert_eq!(result.summary.conflicts, 28_001);
     assert_eq!(
+        result.find_key(None, &["1".into()]).unwrap(),
+        Some(0..28_001)
+    );
+    assert_eq!(
         result.page(None, 28_000, 1).unwrap()[0].right,
         Some(row(2, &["1", "x"]))
     );
@@ -456,6 +563,7 @@ fn wide_fields_with_multiple_runs_are_exact_and_pages_are_bounded() {
     let f = Fixture::new("id,v", text);
     let result = f.run();
     assert_eq!(result.summary.added, 9);
+    assert_eq!(result.find_key(None, &["8".into()]).unwrap(), Some(8..9));
     let first = result.page(None, 0, usize::MAX).unwrap();
     assert!(!first.is_empty() && first.len() < 9);
     let rest = result.page(None, first.len() as u64, 9).unwrap();
