@@ -166,7 +166,7 @@ impl Desk {
                 && r.hits == Some(0..0)
                 && self.query.focus.is_focused(w)
                 && self.settings.reduce_motion
-                && self.settings.appearance == Appearance::System =>
+                && self.preferences.values.get().appearance == Appearance::System =>
             {
                 complete.set(true);
                 cx.quit();

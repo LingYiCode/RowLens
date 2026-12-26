@@ -7,6 +7,7 @@ mod key_model;
 mod key_panel;
 mod lookup;
 mod menu;
+mod preferences;
 mod review;
 mod scroll;
 mod setup;
@@ -30,6 +31,7 @@ use gpui::{
 use tempfile::TempDir;
 
 use self::{dialogs::Dialog, icons as i, review::Review, setup::Source, style::*, work::Job};
+use preferences::Preferences;
 
 const START_WIDTH: f32 = 1240.;
 const START_HEIGHT: f32 = 800.;
@@ -37,9 +39,11 @@ const MIN_WIDTH: f32 = 840.;
 const MIN_HEIGHT: f32 = 570.;
 
 pub fn run() -> anyhow::Result<()> {
-    let is_smoke = std::env::args_os()
-        .nth(1)
-        .is_some_and(|s| s == "--smoke-test");
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let is_smoke = args.first().is_some_and(|s| s == "--smoke-test");
+    let demo = args.len() == 1 && args[0] == "--demo";
+    // Read at most one small local settings file before creating the window.
+    let preferences = Preferences::load(demo || is_smoke);
     let completion = Rc::new(Cell::new(false));
     let status = completion.clone();
     let problem = Rc::new(RefCell::new(None));
@@ -48,6 +52,15 @@ pub fn run() -> anyhow::Result<()> {
         .with_assets(Art)
         .run(move |cx: &mut App| {
             menu::install(cx);
+            cx.set_window_appearance(preferences.values.get().appearance.window_override());
+            let on_exit = preferences.clone();
+            cx.on_app_quit(move |cx| {
+                let save = on_exit.save(cx);
+                async move {
+                    let _ = save.await;
+                }
+            })
+            .detach();
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit()
@@ -82,13 +95,11 @@ pub fn run() -> anyhow::Result<()> {
                 },
                 move |window, cx| {
                     cx.new(move |cx| {
-                        let mut desk = Desk::new(window, cx);
-                        let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+                        let mut desk = Desk::new(preferences, window, cx);
                         if is_smoke {
                             desk.smoke = Some((0, status));
-                            desk.settings.reduce_motion = true;
                         }
-                        if is_smoke || (args.len() == 1 && args[0] == "--demo") {
+                        if is_smoke || demo {
                             desk.open_sample(!is_smoke, cx);
                         } else if !args.is_empty() {
                             desk.place_files(0, args.into_iter().map(PathBuf::from).collect(), cx);
@@ -119,7 +130,6 @@ pub fn run() -> anyhow::Result<()> {
 
 #[derive(Default)]
 struct Settings {
-    appearance: Appearance,
     memory_mib: usize,
     temp_dir: Option<PathBuf>,
     reduce_motion: bool,
@@ -133,6 +143,7 @@ struct Notice {
 
 struct Desk {
     theme: Theme,
+    preferences: Rc<Preferences>,
     focus: FocusHandle,
     modal_focus: FocusHandle,
     query: lookup::Query,
@@ -167,9 +178,14 @@ struct Desk {
 }
 
 impl Desk {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(preferences: Rc<Preferences>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_window_appearance(window, |view, w, cx| {
-            let theme = view.settings.appearance.resolve(w.appearance());
+            let theme = view
+                .preferences
+                .values
+                .get()
+                .appearance
+                .resolve(w.appearance());
             if theme != view.theme {
                 view.theme = theme;
                 cx.notify();
@@ -201,7 +217,12 @@ impl Desk {
         };
         font.features = gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]));
         Self {
-            theme: Appearance::System.resolve(window.appearance()),
+            theme: preferences
+                .values
+                .get()
+                .appearance
+                .resolve(window.appearance()),
+            preferences,
             focus,
             modal_focus: cx.focus_handle(),
             query: lookup::Query::new(cx.focus_handle()),
@@ -224,7 +245,6 @@ impl Desk {
             header_error: None,
             review: None,
             settings: Settings {
-                appearance: Appearance::System,
                 memory_mib: 48,
                 reduce_motion: cx.reduce_motion(),
                 temp_dir: None,
@@ -241,10 +261,10 @@ impl Desk {
     }
 
     fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        if self.settings.appearance == appearance {
+        if self.preferences.values.get().appearance == appearance {
             return;
         }
-        self.settings.appearance = appearance;
+        self.preferences.update(|p| p.appearance = appearance);
         // GPUI can override the native title bar on macOS. Clearing the
         // override resumes system changes even after a manual selection.
         cx.set_window_appearance(appearance.window_override());
@@ -488,6 +508,13 @@ impl Desk {
 
 impl Render for Desk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settings.reduce_motion = self.smoke.is_some()
+            || self
+                .preferences
+                .values
+                .get()
+                .reduce_motion
+                .unwrap_or_else(|| cx.reduce_motion());
         let ui = self.theme;
         let viewport = window.viewport_size();
         let compact_header = viewport.width < px(1020.) || viewport.height < px(705.);

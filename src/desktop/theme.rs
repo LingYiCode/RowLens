@@ -2,7 +2,8 @@
 //! and canvas-based text inputs. No process-global mutable theme state.
 use gpui::{Rgba, WindowAppearance, rgb, rgba};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(super) enum Appearance {
     #[default]
     System,

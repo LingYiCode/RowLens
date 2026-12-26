@@ -3,6 +3,7 @@ use gpui::{ClipboardItem, Context, Div, FontWeight, Window, div, prelude::*, px}
 
 use super::{
     Desk, icons as i,
+    preferences::Storage,
     setup::delimiter_name,
     style::*,
     work::{Output, TaskType},
@@ -45,6 +46,16 @@ impl Desk {
         }
         if let Some(Dialog::Preferences(previous)) = self.dialog.take() {
             previous.focus(w, cx);
+            let save = self.preferences.save(cx);
+            cx.spawn(async move |this, cx| {
+                if !save.await {
+                    let _ = this.update(cx, |view, cx| {
+                        view.preferences.storage.set(Storage::Unavailable);
+                        view.notice(i::CIRCLE_ALERT, "无法保存偏好，改动仅本次有效", None, cx);
+                    });
+                }
+            })
+            .detach();
         } else {
             self.focus.focus(w, cx);
         }
@@ -267,6 +278,12 @@ impl Desk {
 
     fn preferences(&self, cx: &mut Context<Self>) -> Div {
         let ui = self.theme;
+        let display = self.preferences.values.get();
+        let (hint, hint_color) = match self.preferences.storage.get() {
+            Storage::Local => ("仅保存外观与动效，其他设置仅本次有效", MUTED),
+            Storage::Temporary => ("示例模式下的设置仅本次有效", MUTED),
+            Storage::Unavailable => ("偏好文件不可用，改动仅本次有效", AMBER),
+        };
         let path = self.settings.temp_dir.as_ref().map_or_else(
             || "系统临时目录".into(),
             |p| p.to_string_lossy().into_owned(),
@@ -284,7 +301,7 @@ impl Desk {
                         .into_iter()
                         .enumerate()
                         .map(|(index, (appearance, label, glyph))| {
-                            let active = self.settings.appearance == appearance;
+                            let active = display.appearance == appearance;
                             let color = ui.paint(if active { GREEN } else { TEXT });
                             ui.button(("appearance", index))
                                 .flex_1()
@@ -362,16 +379,36 @@ impl Desk {
                     ),
             )
             .child(
-                ui.clickable("motion")
-                    .gap(px(9.))
-                    .rounded(px(5.))
-                    .py(px(4.))
-                    .child(ui.check(self.settings.reduce_motion))
-                    .child(ui.text("减少动态效果", 14., TEXT))
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.settings.reduce_motion = !v.settings.reduce_motion;
-                        cx.notify();
-                    })),
+                row()
+                    .justify_between()
+                    .h(px(32.))
+                    .child(
+                        ui.clickable("motion")
+                            .gap(px(9.))
+                            .rounded(px(5.))
+                            .p(px(4.))
+                            .child(ui.check(self.settings.reduce_motion))
+                            .child(ui.text("减少动态效果", 14., TEXT))
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.preferences
+                                    .update(|p| p.reduce_motion = Some(!v.settings.reduce_motion));
+                                cx.notify();
+                            })),
+                    )
+                    .when(display.reduce_motion.is_some(), |row| {
+                        row.child(
+                            ui.ghost("motion-reset")
+                                .child(ui.icon(i::ROTATE_CCW, 15.))
+                                .child("恢复跟随系统")
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    v.preferences.update(|p| p.reduce_motion = None);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when(display.reduce_motion.is_none(), |row| {
+                        row.child(ui.text("跟随系统", 13., MUTED))
+                    }),
             )
             .child(
                 row()
@@ -379,7 +416,7 @@ impl Desk {
                     .pt(px(13.))
                     .border_t_1()
                     .border_color(ui.paint(LINE))
-                    .child(ui.text("设置仅在本次应用运行期间有效", 13., MUTED))
+                    .child(ui.text(hint, 13., hint_color))
                     .child(
                         ui.primary("pref-ok", true)
                             .child("完成")
