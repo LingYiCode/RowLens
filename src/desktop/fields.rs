@@ -244,6 +244,16 @@ impl Desk {
             "g" if cmd => self.open_lookup(Mode::Ordinal, w, cx),
             "f3" => return self.lookup_key(key, cmd, shift, w, cx),
             "escape" => self.close_fields(w, cx),
+            "enter" if cmd => {
+                if let Some(r) = &self.review {
+                    let fields = r.fields.view(r.current());
+                    if fields.len() == 1
+                        && let Some(index) = fields.get(0)
+                    {
+                        self.open_field(index, w, cx);
+                    }
+                }
+            }
             "enter" => self.focus.focus(w, cx),
             "up" | "down" | "pageup" | "pagedown" => {
                 self.move_row(key.ends_with("down"), key.starts_with("page"), cx)
@@ -281,7 +291,7 @@ impl Desk {
                             .on_click(cx.listener(|view, _, w, cx| view.open_fields(w, cx))),
                     )
                     .child(
-                        ui.text("点击字段查看或复制原值", 12., MUTED)
+                        ui.text("点击字段定位差异或复制原值", 12., MUTED)
                             .truncate()
                             .flex_1(),
                     )

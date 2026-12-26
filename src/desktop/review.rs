@@ -7,7 +7,7 @@ use gpui::{
 };
 use reconcile::{Comparison, Difference, Kind, Row};
 
-use super::{Desk, dialogs::Dialog, fields::Fields, icons as i, lookup::Mode, style::*};
+use super::{Desk, fields::Fields, icons as i, lookup::Mode, style::*};
 
 const FILTERS: [Option<Kind>; 5] = [
     None,
@@ -882,10 +882,8 @@ impl Desk {
     ) -> gpui::Stateful<Div> {
         let ui = self.theme;
         let values = r.field_values(index);
-        row()
-            .id(("field", index))
+        ui.clickable(("field", index))
             .w_full()
-            .cursor_pointer()
             .gap(px(6.))
             .px(px(14.))
             .h(px(if self.compact { 39. } else { 47. }))
@@ -933,9 +931,7 @@ impl Desk {
                             .when(changed, |t| t.font_weight(FontWeight::MEDIUM)),
                     )
             }))
-            .on_click(
-                cx.listener(move |view, _, w, cx| view.show_dialog(Dialog::Field(index), w, cx)),
-            )
+            .on_click(cx.listener(move |view, _, w, cx| view.open_field(index, w, cx)))
     }
 }
 
