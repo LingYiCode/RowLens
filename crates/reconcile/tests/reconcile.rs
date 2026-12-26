@@ -302,6 +302,56 @@ fn finds_empty_and_repeated_keys_but_rejects_invalid_query_width() {
 }
 
 #[test]
+fn maps_the_exact_duplicate_across_category_filters_in_both_directions() {
+    let f = Fixture::with_keys(
+        "id,line,n\n01,1,old\n02,1,only-left\n04,2,same\n05,1,same\n06,1,other",
+        "line,n,id\n1,new,01\n1,only-right,03\n2,same,04\n2,same,04\n1,same,05\n1,different,06",
+        &["id", "line"],
+    );
+    let r = f.run();
+    fs::remove_file(&f.opts.left.path).unwrap();
+    fs::remove_file(&f.opts.right.path).unwrap();
+    let all = r.page(None, 0, 100).unwrap();
+    assert_eq!(all.len(), 7);
+    let conflict = Some(Kind::Conflict);
+    assert_eq!(
+        r.find_key(None, &["04".into(), "2".into()]).unwrap(),
+        Some(3..6)
+    );
+    assert_eq!(r.map_position(None, 5, conflict).unwrap(), Some(2));
+    assert_eq!(r.map_position(conflict, 2, None).unwrap(), Some(5));
+    assert_eq!(
+        r.page(conflict, 2, 1).unwrap()[0]
+            .right
+            .as_ref()
+            .unwrap()
+            .record,
+        5
+    );
+
+    for kind in [Kind::Changed, Kind::Added, Kind::Removed, Kind::Conflict] {
+        let filter = Some(kind);
+        let mut seen = 0;
+        for (index, row) in all.iter().enumerate() {
+            let index = index as u64;
+            assert_eq!(r.map_position(None, index, None).unwrap(), Some(index));
+            let expected = (row.kind == kind).then_some(seen);
+            assert_eq!(r.map_position(None, index, filter).unwrap(), expected);
+            assert_eq!(
+                r.map_position(Some(row.kind), 0, filter).unwrap(),
+                (row.kind == kind).then_some(0)
+            );
+            if row.kind == kind {
+                assert_eq!(r.map_position(filter, seen, None).unwrap(), Some(index));
+                seen += 1;
+            }
+        }
+        assert_eq!(r.map_position(filter, seen, None).unwrap(), None);
+    }
+    assert_eq!(r.map_position(None, u64::MAX, conflict).unwrap(), None);
+}
+
+#[test]
 fn finds_leading_key_columns_in_user_order_with_filter_relative_offsets() {
     let f = Fixture::with_keys(
         "行号,金额,订单\n1,旧,1\n2,旧,1\n3,旧,001\n1,旧,北京\n23,旧,1\n3,旧,12\n1,旧,京",
@@ -349,6 +399,20 @@ fn finds_groups_split_across_many_sort_runs() {
     let f = Fixture::with_keys("id,line\n", right, &["id", "line"]);
     let r = f.run();
     assert_eq!(r.summary.added, 65_536);
+    for offset in [0, 1, 32_769, 65_535] {
+        assert_eq!(
+            r.map_position(None, offset, Some(Kind::Added)).unwrap(),
+            Some(offset)
+        );
+        assert_eq!(
+            r.map_position(Some(Kind::Added), offset, None).unwrap(),
+            Some(offset)
+        );
+        assert_eq!(
+            r.map_position(None, offset, Some(Kind::Removed)).unwrap(),
+            None
+        );
+    }
     for id in [0, 1, 127, 4095, 4096, 4097, 7500, 8191] {
         let key = [format!("{id:04}"), "7".into()];
         let offset = id * 8;

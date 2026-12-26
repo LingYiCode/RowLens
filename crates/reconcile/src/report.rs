@@ -134,6 +134,60 @@ impl Writer {
     }
 }
 
+fn open_index(c: &Comparison, kind: Option<Kind>) -> Result<Transfer> {
+    let path = c.storage.path().join(format!("{}.idx", index(kind)));
+    Ok(Transfer::new(File::open(path)?, "临时索引读取"))
+}
+
+fn seek_index(file: &mut impl Seek, position: u64) -> Result<()> {
+    file.seek(SeekFrom::Start(
+        position.checked_mul(8).ok_or_else(bad_index)?,
+    ))?;
+    Ok(())
+}
+
+fn read_offset(file: &mut impl Read) -> Result<u64> {
+    let mut raw = [0; 8];
+    file.read_exact(&mut raw)?;
+    Ok(u64::from_le_bytes(raw))
+}
+
+pub(crate) fn map_position(
+    c: &Comparison,
+    from: Option<Kind>,
+    position: u64,
+    to: Option<Kind>,
+) -> Result<Option<u64>> {
+    let mut hi = c.summary.count(to);
+    if position >= c.summary.count(from) || hi == 0 {
+        return Ok(None);
+    }
+    if from == to {
+        return Ok(Some(position));
+    }
+    if from.is_some() && to.is_some() {
+        return Ok(None);
+    }
+
+    // Writer appends the same strictly increasing spool offset to the global
+    // and category indexes. An offset identifies one record, not a key group.
+    let mut source = open_index(c, from)?;
+    seek_index(&mut source, position)?;
+    let target = read_offset(&mut source)?;
+    let mut dest = open_index(c, to)?;
+    let mut lo = 0;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        seek_index(&mut dest, mid)?;
+        match read_offset(&mut dest)?.cmp(&target) {
+            Ordering::Less => lo = mid + 1,
+            Ordering::Greater => hi = mid,
+            Ordering::Equal => return Ok(Some(mid)),
+        }
+    }
+    Ok(None)
+}
+
 struct Reader {
     data: BufReader<Transfer>,
     idx: BufReader<Transfer>,
@@ -165,13 +219,7 @@ impl Reader {
                 data,
                 Transfer::new(File::open(dir.join("rows"))?, "临时结果读取"),
             ),
-            idx: BufReader::with_capacity(
-                idx,
-                Transfer::new(
-                    File::open(dir.join(format!("{}.idx", index(kind))))?,
-                    "临时索引读取",
-                ),
-            ),
+            idx: BufReader::with_capacity(idx, open_index(c, kind)?),
             position: 0,
             scratch: Vec::new(),
             columns: c.headers.len(),
@@ -179,16 +227,11 @@ impl Reader {
     }
 
     fn seek(&mut self, offset: u64) -> Result<()> {
-        self.idx.seek(SeekFrom::Start(
-            offset.checked_mul(8).ok_or_else(bad_index)?,
-        ))?;
-        Ok(())
+        seek_index(&mut self.idx, offset)
     }
 
     fn read_entry(&mut self) -> Result<Entry> {
-        let mut offset = [0u8; 8];
-        self.idx.read_exact(&mut offset)?;
-        let start = u64::from_le_bytes(offset);
+        let start = read_offset(&mut self.idx)?;
         if start != self.position {
             let distance = i64::try_from(i128::from(start) - i128::from(self.position))
                 .map_err(|_| bad_index())?;

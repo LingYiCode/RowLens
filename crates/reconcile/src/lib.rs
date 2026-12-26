@@ -224,6 +224,19 @@ impl Comparison {
         report::page(self, kind, offset, limit)
     }
 
+    /// Translate a zero-based list position between filters, keeping the exact
+    /// record even when its key occurs more than once. Returns None for an
+    /// out-of-range position or a record excluded by the destination filter.
+    /// Reads only the offset indexes, never row data or source files.
+    pub fn map_position(
+        &self,
+        from: Option<Kind>,
+        position: u64,
+        to: Option<Kind>,
+    ) -> Result<Option<u64>> {
+        report::map_position(self, from, position, to)
+    }
+
     /// Locate exact text values for one or more leading columns of [Self::keys].
     /// Empty strings match empty fields. Omitted trailing columns match any value.
     /// The returned half-open range uses the same filter and offsets as [Self::page].
