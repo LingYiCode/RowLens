@@ -20,13 +20,13 @@
 测量范围从启动命令行程序到退出，包含解析、排序、归并、生成差异索引和清理。各次均使用默认 48 MiB 排序预算，只输出 JSON 汇总。生成样本、绘制界面和导出明细另计。
 
 - **Windows 10 x64，19045。** 使用 [59947b2](https://github.com/LingYiCode/RowLens/commit/59947b2) 对应的 Windows 发布包。原生进程运行一次，汇总符合预期，退出后临时目录为空。PowerShell 用秒表计时，每 150 毫秒读取进程的 `PeakWorkingSet64`，观测最大值为 46,968,832 字节。
-- **Ubuntu 26.04，WSL2，DrvFS。** 在同一台电脑上从 Linux 访问 Windows 磁盘。两次旧版运行遇到系统内存分配错误。跟踪显示一次归并临时文件的 128 KiB 读取返回 `ENOMEM`。[修复](https://github.com/LingYiCode/RowLens/commit/8d228ac)只在单次读写失败时缩小请求，最多再试三次，已经读写成功的字节不会重放。
+- **Ubuntu 26.04，WSL2，DrvFS。** 在同一台电脑上从 Linux 访问 Windows 磁盘。旧版两次遇到内存分配错误，第二次定位到归并临时文件的 128 KiB 读取。[修复后](https://github.com/LingYiCode/RowLens/commit/8d228ac)再次运行，7 次同类读取返回 `ENOMEM`，全部恢复。汇总与 Windows 一致，退出码为 0，临时目录已清空。GNU time 记录耗时 **675.32 秒**，峰值 RSS **45,124 KiB**。本次启用了 `strace` 跟踪文件读写，计时包含跟踪开销，不能直接与原生运行比较速度。
 
-两次环境都使用 NTFS 压缩目录存放输入，临时目录未压缩。样本含大量重复填充字符，文件的逻辑长度可能明显大于实际占用。工作集、Linux 峰值驻留内存和排序预算口径不同，均不能代表操作系统缓存或桌面程序的全部内存需求。
+两个环境都使用 NTFS 压缩目录存放输入，临时目录未压缩。样本含大量重复填充字符，文件的逻辑长度可能明显大于实际占用。工作集、Linux 峰值驻留内存和排序预算口径不同，均不能代表操作系统缓存或桌面程序的全部内存需求。
 
 ## 临时磁盘与内存
 
-- 引擎分段排序后归并，另存差异及分页索引。Windows 每 10 秒统计一次临时目录中的文件长度，最高样本为 21.15 GB。短时峰值可能更高。
+- 引擎分段排序后归并，另存差异及分页索引。每 10 秒抽样统计临时目录中的文件长度总和，Windows 全程最高样本为 21.15 GB，WSL2 归并阶段最高样本为 22.94 GB。短时峰值可能更高。
 - 复现这组大表时，建议先为临时文件留出 **30 GB**。若还要在同一磁盘生成两份输入，建议开始时至少有 **50 GB** 可用，另计编译、导出和其他程序需要的空间。长键、短行、大量重复键或差异会改变占用，请按自己的样本试跑。
 - 在桌面设置中选择临时文件位置，或用 `--temp-dir` 指定已存在且仅供可信用户访问的目录。正常退出或取消会清理索引，生成的输入和成功导出的文件由使用者保留。
 - `--memory-mib` 控制排序缓冲。减小预算会增加分段和归并次数。单条 CSV 逻辑记录上限为 4 MiB，字段数上限为 16,384。本文文件大小按十进制 GB 计算，内存按 1 MiB = 1,048,576 字节计算。
@@ -43,7 +43,15 @@ mkdir -p bench/scratch
   -k store -k day -k region -k batch -k slot --temp-dir bench/scratch --json
 ```
 
-Linux 使用 GNU time 的实际耗时和最大驻留集（KiB）。Windows PowerShell 可用同一条 Cargo 构建命令，然后在空的测试目录下生成样本并计时。
+Linux 使用 GNU time 的实际耗时和最大驻留集（KiB）。若要复现 WSL2 诊断，在上面命令的 `-v` 与 `./target/release/rowlens` 之间插入以下参数。跟踪日志可能包含本机文件路径，请勿公开上传。
+
+```sh
+strace -f -y -qq -e trace=read,readv,write,writev,openat,pread64,pwrite64,lseek,fsync,fdatasync,close,statx -e status=failed -o bench/syscalls.log
+```
+
+当单次读写明确返回 `OutOfMemory` 时，行鉴最多再试三次。128 KiB 的请求会依次缩小到 64、16、4 KiB，已经成功读写的字节不会重放。若仍然失败，建议将临时目录换到 Linux 本地文件系统后重试。
+
+Windows PowerShell 可用同一条 Cargo 构建命令，然后在仓库根目录生成样本并计时。
 
 ```powershell
 New-Item -ItemType Directory -Path bench/scratch -Force | Out-Null
