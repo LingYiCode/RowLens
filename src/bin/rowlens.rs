@@ -12,8 +12,8 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use reconcile::{
-    ColumnPair, ColumnRules, ColumnScope, Comparison, Encoding, Input, Kind, Options, Phase,
-    Progress, Summary, compare_with_rules, preview,
+    ColumnPair, ColumnRules, ColumnScope, Comparison, Encoding, Input, InputSide, Kind, Options,
+    Phase, Progress, RuleSet, Summary, compare_with_profile, compare_with_rules, preview,
 };
 use rowlens::{report, sample};
 use serde::Serialize;
@@ -40,7 +40,7 @@ enum Command {
     },
     /// 按键对齐两份表，以原表为基准
     #[command(
-        after_help = "示例  rowlens compare before.csv after.csv -k 订单号 -k 明细编号 --csv diff.csv\n改名  rowlens compare old.csv new.csv -k 订单号 --map 订单号 单号 --ignore-left 旧批次 --json\n未指定的列按同名匹配。忽略同名列时，两侧各指定一次。异常记录的额外字段仍会保留。"
+        after_help = "示例  rowlens compare before.csv after.csv -k 订单号 -k 明细编号 --csv diff.csv\n规则  rowlens compare before.csv after.csv --rules monthly.rowlens.json --json\n改名  rowlens compare old.csv new.csv -k 订单号 --map 订单号 单号 --ignore-left 旧批次 --json\n未指定的列按同名匹配。忽略同名列时，两侧各指定一次。异常记录的额外字段仍会保留。"
     )]
     Compare {
         /// 原表
@@ -48,28 +48,83 @@ enum Command {
         /// 新表
         after: PathBuf,
         /// 原表中用于匹配的列名。多列键重复传入 -k
-        #[arg(short, long = "key", required = true, action = clap::ArgAction::Append)]
+        #[arg(short, long = "key", required_unless_present = "rules")]
         keys: Vec<String>,
-        #[arg(long, value_enum, default_value_t = Separator::Auto)]
-        left_delimiter: Separator,
-        #[arg(long, value_enum, default_value_t = Separator::Auto)]
-        right_delimiter: Separator,
-        /// 原表输入编码。gbk 是 gb18030 的别名
-        #[arg(long, value_enum, ignore_case = true, default_value_t = Charset::Utf8)]
-        left_encoding: Charset,
-        /// 新表输入编码。两侧均须与各自的 BOM 一致
-        #[arg(long, value_enum, ignore_case = true, default_value_t = Charset::Utf8)]
-        right_encoding: Charset,
+        /// 读取本地对账规则，不与手工主键、列对应、编码或分隔符选项混用
+        #[arg(long, value_name = "FILE", conflicts_with_all = [
+            "keys", "left_delimiter", "right_delimiter", "left_encoding",
+            "right_encoding", "mappings", "ignored_left", "ignored_right"
+        ])]
+        rules: Option<PathBuf>,
         #[command(flatten)]
-        columns: ColumnArgs,
+        settings: Settings,
         #[command(flatten)]
         params: Params,
+    },
+    /// 保存或检查不含文件路径与数据记录的本地规则
+    Rules {
+        #[command(subcommand)]
+        action: RuleCommand,
     },
     /// 用内置的两份订单样例运行对账
     Demo {
         #[command(flatten)]
         params: Params,
     },
+}
+
+#[derive(Subcommand)]
+enum RuleCommand {
+    /// 只读两侧表头，验证并保存主键、列对应、忽略项和读取格式
+    Save {
+        /// 原表
+        before: PathBuf,
+        /// 新表
+        after: PathBuf,
+        /// 原表主键，按所需顺序重复传入 -k
+        #[arg(short, long = "key", required = true)]
+        keys: Vec<String>,
+        #[command(flatten)]
+        settings: Settings,
+        /// 新建 UTF-8 JSON 文件，不覆盖已有文件
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+    },
+    /// 只核对规则与两侧表头，不检查数据记录
+    Check {
+        /// 原表
+        before: PathBuf,
+        /// 新表
+        after: PathBuf,
+        #[arg(long, value_name = "FILE")]
+        rules: PathBuf,
+    },
+}
+
+#[derive(Args)]
+struct Settings {
+    #[arg(long, value_enum, default_value_t = Separator::Auto)]
+    left_delimiter: Separator,
+    #[arg(long, value_enum, default_value_t = Separator::Auto)]
+    right_delimiter: Separator,
+    /// 原表输入编码。gbk 是 gb18030 的别名
+    #[arg(long, value_enum, ignore_case = true, default_value_t = Charset::Utf8)]
+    left_encoding: Charset,
+    /// 新表输入编码。两侧均须与各自的 BOM 一致
+    #[arg(long, value_enum, ignore_case = true, default_value_t = Charset::Utf8)]
+    right_encoding: Charset,
+    #[command(flatten)]
+    columns: ColumnArgs,
+}
+
+impl Settings {
+    fn inputs(self, before: PathBuf, after: PathBuf) -> (Input, Input, ColumnRules) {
+        (
+            self.left_delimiter.input(before, self.left_encoding),
+            self.right_delimiter.input(after, self.right_encoding),
+            self.columns.into(),
+        )
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -264,7 +319,12 @@ fn print_summary(data: &Comparison, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn run(mut options: Options, rules: ColumnRules, params: Params) -> Result<ExitCode> {
+enum Selection {
+    Manual(ColumnRules),
+    Saved(RuleSet),
+}
+
+fn run(mut options: Options, selection: Selection, params: Params) -> Result<ExitCode> {
     ensure!(
         params.kind.is_none() || params.csv.is_some() || params.html.is_some(),
         "--kind 需要同时指定 --csv 或 --html"
@@ -292,7 +352,10 @@ fn run(mut options: Options, rules: ColumnRules, params: Params) -> Result<ExitC
             eprint!("\r{label} {:>5.1}%    ", p.fraction() * 100.0);
         }
     };
-    let data = compare_with_rules(&options, &rules, &cancel, progress)?;
+    let data = match selection {
+        Selection::Manual(rules) => compare_with_rules(&options, &rules, &cancel, progress)?,
+        Selection::Saved(profile) => compare_with_profile(&options, &profile, &cancel, progress)?,
+    };
     let kind = params.kind.map(Kind::from);
     // Reject an oversized HTML audit header before publishing either export.
     if params.csv.is_some() && params.html.is_some() && data.column_scope.is_some() {
@@ -319,6 +382,70 @@ fn run(mut options: Options, rules: ColumnRules, params: Params) -> Result<ExitC
     )
 }
 
+// Preserve original strings for matching and machine-readable output.
+// Human-facing diagnostics must remain one line even for quoted CSV headers.
+fn terminal_text(input: &str) -> String {
+    let mut text = String::new();
+    for ch in input.chars() {
+        if ch.is_control()
+            || matches!(ch, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        {
+            text.extend(ch.escape_default());
+        } else {
+            text.push(ch);
+        }
+    }
+    text
+}
+
+fn rule_command(action: RuleCommand) -> Result<ExitCode> {
+    let (profile, status) = match action {
+        RuleCommand::Save {
+            before,
+            after,
+            keys,
+            settings,
+            out,
+        } => {
+            let (left, right, columns) = settings.inputs(before, after);
+            let profile = RuleSet::from_files(&left, &right, &keys, &columns)?;
+            profile.save(&out).context("保存规则文件失败")?;
+            (profile, "规则已保存")
+        }
+        RuleCommand::Check {
+            before,
+            after,
+            rules,
+        } => {
+            let profile = RuleSet::load(&rules).context("读取规则文件失败")?;
+            profile.check_files(before, after)?;
+            (profile, "规则与表头匹配")
+        }
+    };
+    let mut out = io::stdout().lock();
+    writeln!(out, "{status}。仅核对表头和规则，未检查数据记录。")?;
+    writeln!(
+        out,
+        "原表 {} 列    新表 {} 列    主键 {} 列",
+        profile.headers(InputSide::Left).len(),
+        profile.headers(InputSide::Right).len(),
+        profile.keys().len()
+    )?;
+    for (index, key) in profile.keys().iter().take(8).enumerate() {
+        let short: String = key.chars().take(80).collect();
+        let more = if short.len() < key.len() { "…" } else { "" };
+        writeln!(out, "  {}. {}{more}", index + 1, terminal_text(&short))?;
+    }
+    if profile.keys().len() > 8 {
+        writeln!(out, "  另有 {} 个主键列", profile.keys().len() - 8)?;
+    }
+    if profile.same_headers() {
+        writeln!(out, "两侧列名相同，请核对 A 是原表、B 是新表。")?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn execute() -> Result<ExitCode> {
     match Client::parse().command {
         Command::Inspect {
@@ -337,21 +464,25 @@ fn execute() -> Result<ExitCode> {
             before,
             after,
             keys,
-            left_delimiter,
-            right_delimiter,
-            left_encoding,
-            right_encoding,
-            columns,
+            rules,
+            settings,
             params,
-        } => run(
-            Options::new(
-                left_delimiter.input(before, left_encoding),
-                right_delimiter.input(after, right_encoding),
-                keys,
-            ),
-            columns.into(),
-            params,
-        ),
+        } => {
+            if let Some(path) = rules {
+                let profile = RuleSet::load(&path).context("读取规则文件失败")?;
+                let (left, right) = profile.inputs(before, after);
+                let options = Options::new(left, right, profile.keys().to_vec());
+                run(options, Selection::Saved(profile), params)
+            } else {
+                let (left, right, columns) = settings.inputs(before, after);
+                run(
+                    Options::new(left, right, keys),
+                    Selection::Manual(columns),
+                    params,
+                )
+            }
+        }
+        Command::Rules { action } => rule_command(action),
         Command::Demo { params } => {
             let example = sample::create()?;
             run(
@@ -360,7 +491,7 @@ fn execute() -> Result<ExitCode> {
                     Input::new(example.path().join(sample::AFTER)),
                     sample::KEYS.map(String::from).to_vec(),
                 ),
-                ColumnRules::default(),
+                Selection::Manual(ColumnRules::default()),
                 params,
             )
         }
@@ -371,12 +502,13 @@ fn main() -> ExitCode {
     match execute() {
         Ok(code) => code,
         Err(err) => {
+            let message = terminal_text(&format!("{err:#}"));
             if reconcile::storage_full(err.as_ref()) {
                 eprintln!(
-                    "行鉴：磁盘空间或配额不足。请释放空间，或用 --temp-dir 指定其他磁盘上的临时目录，并检查导出位置。\n{err}"
+                    "行鉴：磁盘空间或配额不足。请释放空间，或用 --temp-dir 指定其他磁盘上的临时目录，并检查导出位置。\n{message}"
                 );
             } else {
-                eprintln!("行鉴：{err:#}");
+                eprintln!("行鉴：{message}");
             }
             match err.downcast_ref::<reconcile::Error>() {
                 Some(reconcile::Error::Cancelled) => ExitCode::from(130),

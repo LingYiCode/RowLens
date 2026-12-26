@@ -561,3 +561,271 @@ fn compare_accepts_per_side_encodings_and_rejects_a_late_error_before_any_export
     assert!(csv.starts_with('\u{feff}') && csv.contains("'=6") && csv.contains("新表.key"));
     assert!(!csv.contains("ignored") && !csv.contains("omitted"));
 }
+
+fn rule_status(dir: &Path, args: &[&str]) -> String {
+    let result = cli(dir, args);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert!(text.contains("仅核对表头和规则，未检查数据记录"));
+    text
+}
+
+#[test]
+fn saved_rules_preserve_formats_key_order_and_all_export_bytes() {
+    let folder = tempdir().unwrap();
+    let dir = folder.path();
+    fs::write(
+        dir.join("原始.csv"),
+        b"old;line;id;v\nsecret;02;001;\xd6\xd0\n",
+    )
+    .unwrap();
+    let right: Vec<_> = "\u{feff}key|v|new|item\r\n001|=5|omitted|02\r\n"
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    fs::write(dir.join("新表.txt"), right).unwrap();
+    let inputs = ["原始.csv", "新表.txt"];
+    let flags = [
+        "-k",
+        "id",
+        "-k",
+        "line",
+        "--map",
+        "id",
+        "key",
+        "--map",
+        "line",
+        "item",
+        "--ignore-left",
+        "old",
+        "--ignore-right",
+        "new",
+        "--left-encoding",
+        "GBK",
+        "--right-encoding",
+        "utf16be",
+        "--left-delimiter",
+        "semicolon",
+        "--right-delimiter",
+        "pipe",
+    ];
+    let mut save = vec!["rules", "save"];
+    save.extend(inputs);
+    save.extend(flags);
+    save.extend(["--out", "月结.rowlens.json"]);
+    let status = rule_status(dir, &save);
+    assert!(!status.contains("两侧列名相同"));
+    let path = dir.join("月结.rowlens.json");
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({
+            "version":1,
+            "left":{"encoding":"gb18030","delimiter":"semicolon","headers":["old","line","id","v"]},
+            "right":{"encoding":"utf-16be","delimiter":"pipe","headers":["key","v","new","item"]},
+            "keys":["id","line"],
+            "mappings":[{"left":"id","right":"key"},{"left":"line","right":"item"}],
+            "ignored_left":["old"],"ignored_right":["new"]
+        })
+    );
+    let rejected = cli(dir, &save);
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(
+        String::from_utf8(rejected.stderr)
+            .unwrap()
+            .contains("不会覆盖")
+    );
+    assert_eq!(bytes, fs::read(path).unwrap());
+
+    let saved = ["--rules", "月结.rowlens.json"];
+    let mut check = vec!["rules", "check"];
+    check.extend(inputs);
+    check.extend(saved);
+    assert!(rule_status(dir, &check).contains("规则与表头匹配"));
+    let compare = |settings: &[&str], csv: &str, html: &str| {
+        let mut args = vec!["compare"];
+        args.extend(inputs);
+        args.extend_from_slice(settings);
+        args.extend([
+            "--json",
+            "--memory-mib",
+            "1",
+            "--temp-dir",
+            ".",
+            "--csv",
+            csv,
+            "--html",
+            html,
+            "--fail-on-diff",
+            "--kind",
+            "changed",
+        ]);
+        let result = cli(dir, &args);
+        assert_eq!(
+            result.status.code(),
+            Some(1),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        (
+            result.stdout,
+            fs::read(dir.join(csv)).unwrap(),
+            fs::read(dir.join(html)).unwrap(),
+        )
+    };
+    let manual = compare(&flags, "manual.csv", "manual.html");
+    let profile = compare(&saved, "saved.csv", "saved.html");
+    assert_eq!(manual.0, profile.0);
+    assert!(manual.1 == profile.1);
+    assert!(manual.2 == profile.2);
+    let report = report_data(&dir.join("saved.html"));
+    assert_eq!(report["keys"], json!(["id", "line"]));
+    assert_eq!(
+        report["rows"][0]["left"]["values"],
+        json!(["02", "001", "中"])
+    );
+    assert_eq!(
+        report["rows"][0]["right"]["values"],
+        json!(["02", "001", "=5"])
+    );
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 7);
+}
+
+#[test]
+fn rules_never_mix_with_manual_choices_even_if_they_repeat_defaults() {
+    let folder = tempdir().unwrap();
+    let dir = folder.path();
+    fs::write(dir.join("a"), "id,v\n001,1\n").unwrap();
+    rule_status(
+        dir,
+        &["rules", "save", "a", "a", "-k", "id", "--out", "rules.json"],
+    );
+    for option in [
+        &["-k", "id"][..],
+        &["--map", "id", "id"],
+        &["--ignore-left", "v"],
+        &["--ignore-right", "v"],
+        &["--left-encoding", "utf-8"],
+        &["--right-encoding", "utf-8"],
+        &["--left-delimiter", "auto"],
+        &["--right-delimiter", "auto"],
+    ] {
+        let mut args = vec![
+            "compare",
+            "a",
+            "a",
+            "--rules",
+            "rules.json",
+            "--json",
+            "--csv",
+            "x.csv",
+        ];
+        args.extend_from_slice(option);
+        let result = cli(dir, &args);
+        assert_eq!(result.status.code(), Some(2), "{option:?}");
+        assert!(result.stdout.is_empty());
+        assert!(
+            String::from_utf8(result.stderr)
+                .unwrap()
+                .contains("--rules")
+        );
+    }
+    assert_eq!(cli(dir, &["compare", "a", "a"]).status.code(), Some(2));
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+}
+
+#[test]
+fn check_accepts_reordered_headers_but_compare_rechecks_schema_and_all_rows() {
+    let folder = tempdir().unwrap();
+    let dir = folder.path();
+    fs::write(dir.join("a"), "id,v\n001,1\n").unwrap();
+    fs::write(dir.join("b"), b"id,v\n001,\xff\n").unwrap();
+    let save = rule_status(
+        dir,
+        &["rules", "save", "a", "b", "-k", "id", "--out", "rules.json"],
+    );
+    assert!(save.contains("两侧列名相同"));
+    fs::write(dir.join("a"), "v,id\n1,001\n").unwrap();
+    let check = ["rules", "check", "a", "b", "--rules", "rules.json"];
+    assert!(rule_status(dir, &check).contains("核对 A 是原表、B 是新表"));
+    let compare = [
+        "compare",
+        "a",
+        "b",
+        "--rules",
+        "rules.json",
+        "--temp-dir",
+        ".",
+        "--json",
+        "--csv",
+        "x.csv",
+        "--html",
+        "x.html",
+    ];
+    let error = |args: &[&str]| {
+        let result = cli(dir, args);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 3);
+        String::from_utf8(result.stderr).unwrap()
+    };
+    let failed = error(&compare);
+    assert!(
+        failed.contains("新表") && failed.contains("第 2 条记录"),
+        "{failed}"
+    );
+    for side in ["a", "b"] {
+        fs::write(dir.join(side), "id,v,new\n001,1,sensitive\n").unwrap();
+    }
+    for args in [&check[..], &compare[..]] {
+        let failed = error(args);
+        assert!(
+            failed.contains("原表新增") && failed.contains("新表新增"),
+            "{failed}"
+        );
+        assert!(!failed.contains("sensitive"));
+    }
+    fs::write(dir.join("rules.json"), r#"{"version":1,"version":1}"#).unwrap();
+    assert!(error(&compare).contains("规则 JSON 无效"));
+}
+
+#[test]
+fn control_codes_in_headers_are_literal_in_rules_but_escaped_in_diagnostics() {
+    let folder = tempdir().unwrap();
+    let dir = folder.path();
+    let key = "id\r\n\u{1b}[31m\u{202e}列";
+    let quoted = format!("\"{key}\",v\r\n001,x\r\n");
+    fs::write(dir.join("a"), quoted).unwrap();
+    let status = rule_status(
+        dir,
+        &["rules", "save", "a", "a", "-k", key, "--out", "rules.json"],
+    );
+    let escaped = r"id\r\n\u{1b}[31m\u{202e}列";
+    assert!(status.contains(escaped), "{status:?}");
+    let bytes = fs::read(dir.join("rules.json")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap()["keys"],
+        json!([key])
+    );
+    assert_eq!(
+        stdout(
+            cli(
+                dir,
+                &["compare", "a", "a", "--rules", "rules.json", "--json"]
+            ),
+            0
+        )["unchanged"],
+        1
+    );
+    fs::write(dir.join("b"), "id,v\n").unwrap();
+    let result = cli(dir, &["rules", "check", "a", "b", "--rules", "rules.json"]);
+    assert_eq!(result.status.code(), Some(2));
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert_eq!(error.lines().count(), 1);
+    assert!(error.contains(escaped), "{error:?}");
+}
