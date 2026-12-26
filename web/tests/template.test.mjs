@@ -28,6 +28,33 @@ test("the offline report embeds the desktop mark", () => {
   assert.ok(report.includes(asset("svg").toString().trim()));
 });
 
+test("both palettes meet text and control contrast thresholds", () => {
+  const css = readFileSync(new URL("../report.css", import.meta.url), "utf8");
+  const luminance = hex => {
+    if (hex.length === 3) hex = [...hex].map(c => c + c).join("");
+    const rgb = hex.match(/../g).map(s => parseInt(s, 16) / 255);
+    const [r, g, b] = rgb.map(n => n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  for (const rule of [":root", ':root[data-theme="dark"]']) {
+    const body = css.split(rule + " {")[1].split("}")[0];
+    const colors = new Map([...body.matchAll(/--([\w-]+): #([a-f0-9]+)/g)].map(([, name, hex]) => [name, luminance(hex)]));
+    const contrast = (fg, bg, minimum = 4.5) => {
+      const [a, b] = [colors.get(fg), colors.get(bg)];
+      const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      assert.ok(ratio >= minimum, `${rule} ${fg} on ${bg} = ${ratio}`);
+    };
+    for (const bg of ["paper", "canvas", "selected", "hover"]) {
+      for (const fg of ["ink", "text", "muted", "jade", "purple"]) contrast(fg, bg);
+      contrast("control", bg, 3);
+    }
+    for (const [fg, bg] of [["jade", "mint"], ["purple", "lilac"], ["red", "rose"], ["amber", "sand"],
+      ["old-ink", "old-fill"], ["new-ink", "new-fill"], ["on-jade", "jade"], ["on-jade", "jade-hover"]]) {
+      contrast(fg, bg);
+    }
+  }
+});
+
 function checkPng(bytes, size) {
   assert.equal(bytes.toString("hex", 0, 8), "89504e470d0a1a0a");
   assert.equal(bytes.readUInt32BE(16), size);

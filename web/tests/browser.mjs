@@ -30,6 +30,7 @@ try {
 
   async function snapshot(name) {
     if (process.env.ROWLENS_SHOTS) {
+      await page.evaluate(() => Promise.allSettled(document.getAnimations().map(a => a.finished)));
       await page.screenshot({ path: join(process.env.ROWLENS_SHOTS, name + ".png") });
     }
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -58,6 +59,8 @@ try {
   for (const width of [1440, 1024, 825, 390, 320]) {
     await page.setViewportSize({ width, height: 850 });
     await snapshot("demo-" + width);
+    assert.ok((await locate(".top strong").boundingBox()).height < 30);
+    assert.ok((await locate("h1").boundingBox()).height < 30);
     await locate(".data-row").first().click();
     if (width <= 840) {
       assert.ok(await locate("#sheet").isVisible());
@@ -359,6 +362,81 @@ try {
   await open(sample(0), "same");
   assert.ok(await locate("#empty").isVisible());
   assert.equal(await locate("#reset").isVisible(), false);
+
+  const mode = locate("#appearance");
+  const theme = value => page.waitForSelector(`html[data-theme="${value}"]:not(.changing-theme)`);
+  await page.addInitScript(() => {
+    document.addEventListener("readystatechange", () => {
+      if (document.readyState === "interactive") window.themeAtParse = document.documentElement.dataset.theme;
+    });
+  });
+  await page.setViewportSize({ width: 1240, height: 800 });
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "no-preference" });
+  await open(sample(173), "appearance");
+  assert.equal(await mode.inputValue(), "system");
+  assert.equal(await page.evaluate(() => window.themeAtParse), "dark");
+  await theme("dark");
+  await locate(".data-row").nth(3).hover();
+  await snapshot("dark-hover");
+  await query.fill("杭州");
+  await press("Shift+Enter");
+  await press("Control+Shift+f");
+  await fieldQuery.fill("城市");
+  const scroll = await locate("#records").evaluate(node => node.scrollTop);
+  await page.emulateMedia({ colorScheme: "light" });
+  await theme("light");
+  assert.ok(await focused("#field-query"));
+  assert.equal(await locate("#records").evaluate(node => node.scrollTop), scroll);
+  assert.equal(await locate("#hit").textContent(), "173 / 173");
+  assert.equal(await locate("#fields tr").count(), 1);
+  await mode.selectOption("dark");
+  await theme("dark");
+  const stored = await page.evaluate(() => {
+    try { return Array.from({ length: localStorage.length }, (_, i) => [localStorage.key(i), localStorage.getItem(localStorage.key(i))]); }
+    catch { return null; }
+  });
+  if (stored) assert.deepEqual(stored, [["rowlens-appearance", "dark"]]);
+  assert.equal(await fieldQuery.inputValue(), "城市");
+  assert.equal(await locate("#pages").inputValue(), "4");
+  await mode.selectOption("system");
+  await theme("light");
+  await click("#help");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await theme("dark");
+  assert.ok(await focused("#guide button"));
+  assert.ok(await locate("#guide").evaluate(d => getComputedStyle(d).backgroundColor === getComputedStyle(document.documentElement).backgroundColor));
+  await snapshot("dark-guide");
+  await press("Escape");
+  await page.setViewportSize({ width: 320, height: 640 });
+  await click(".data-row[aria-pressed=true]");
+  await snapshot("dark-sheet");
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+  await theme("light");
+  assert.ok(await locate("#sheet").isVisible());
+  assert.equal(await firstVisibleField(), "3");
+  await click("#back");
+  await mode.focus();
+  await press("End");
+  await theme("dark");
+  assert.ok(await focused("#appearance"));
+  await snapshot("dark-320");
+  await page.emulateMedia({ forcedColors: "active" });
+  assert.equal(await locate(".data-row[aria-pressed=true]").evaluate(n => getComputedStyle(n, "::before").borderLeftWidth), "3px");
+  await click(".data-row[aria-pressed=true]");
+  assert.equal(await locate("#changes-only").evaluate(n => getComputedStyle(n).opacity), "1");
+  await click("#back");
+
+  // file:// and browser privacy settings can both deny Web Storage access.
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "localStorage", { get() { throw new DOMException("Storage denied", "SecurityError"); } });
+  });
+  await page.emulateMedia({ colorScheme: "light", forcedColors: "none" });
+  await open(sample(), "private");
+  await theme("light");
+  await mode.selectOption("dark");
+  await theme("dark");
+  await query.fill("SO-240108");
+  assert.equal(await locate("#hit").textContent(), "1 / 1");
   assert.deepEqual(errors, []);
   console.log("Offline report passed browser checks with 0–5,000 rows at 320–1,440 px.");
 } finally {

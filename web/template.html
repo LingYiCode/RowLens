@@ -5,8 +5,10 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src '{{SCRIPT_HASH}}'; style-src '{{STYLE_HASH}}'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>差异报告 · 行鉴 RowLens</title>
   <style>{{STYLE}}</style>
+  <script>{{APP}}</script>
 </head>
 <body>
   <header class="top">
@@ -14,6 +16,15 @@
     <strong>行鉴 <span>RowLens</span></strong>
     <h1>差异报告</h1>
     <span class="privacy"><span data-icon="lock"></span> 离线只读</span>
+    <label class="appearance">
+      <span id="appearance-icon" aria-hidden="true"></span>
+      <select id="appearance" aria-label="报告外观">
+        <option value="system">跟随系统</option>
+        <option value="light">浅色</option>
+        <option value="dark">深色</option>
+      </select>
+      <span data-icon="down"></span>
+    </label>
     <button type="button" class="subtle" id="help" aria-label="查看快捷键与说明" title="快捷键与说明 (?)">
       <span data-icon="help"></span><span class="wide-label">使用说明</span>
     </button>
@@ -150,6 +161,5 @@
     </dl>
   </dialog>
   <script id="rowlens-data" type="application/json">__ROWLENS_DATA__</script>
-  <script>{{APP}}</script>
 </body>
 </html>
