@@ -28,14 +28,15 @@ gh run list --workflow release.yml --limit 5
 Windows 构建没有代码签名。macOS 应用仅使用本机临时签名，未做开发者签名或公证。每个归档的 `README.md` 来自 [docs/quickstart.md](quickstart.md)，打包前请同步使用说明。工作流解压归档后运行真实二进制，完成以下检查。
 
 - 核对内置订单汇总、改名列及排除项，比较不同输入编码产生的导出结果。坏字符须报告文件侧别、逻辑记录号及原文件字节位置，不能留下部分汇总。
-- 启动 GPUI 窗口，验证选键、查找、字段筛选、配对与只读复核，派发文件菜单动作并检查试读失败恢复和表头更改后的状态。
+- 用混合编码样例保存规则，核对列名、键序与排除项。检查覆盖保护、表头变更及规则与手工参数产生的导出是否一致。
+- 启动 GPUI 窗口，验证选键、查找、字段筛选、配对与只读复核。检查读取格式恢复、载入规则后的取消与确认、查看规则明细后返回的键盘焦点。
 - 全平台构建另设作业，逐字节比较三端的 `demo.csv`、`demo.html`、`scope.json`、`scope.csv` 和 `scope.html`。这些合成订单的导出样本保留 7 天。发布前还应人工检查不同缩放比例、原生菜单、文件选择器和导出位置。
 
 构建时先用 [cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html) 准备目标平台的依赖缓存。打包脚本随后离线读取 Cargo 依赖树，生成 `THIRD-PARTY-NOTICES.txt`。该文件按平台列出 Rust 依赖、版本、许可标识和来源。相同许可正文只保存一份，缺少本地许可正文时会提示查阅源码。
 
 ## 发布与校验
 
-1. 同步根包、`crates/reconcile` 和 `package.json` 的版本及两个锁文件。按版本提交中文说明，例如 [v0.4.0.md](../.github/releases/v0.4.0.md)，核对下载链接和使用限制。
+1. 同步根包、`crates/reconcile` 和 `package.json` 的版本及两个锁文件。按版本提交中文说明，例如 [v0.5.0.md](../.github/releases/v0.5.0.md)，核对下载链接和使用限制。
 2. 在候选提交上运行 CI、Dependency audit 和全部平台的 Packages。核对测试、解压验收和跨平台比对结果，确认后推送指向该提交的 `v主版本.次版本.补丁` 标签。标签须与根 `Cargo.toml` 一致。
 3. 标签触发三端重新构建。发布任务只检出该提交中的 `.github/releases/`，优先使用与标签同名的 Markdown 文件。文件缺失时由 GitHub 自动生成说明。若文件为空或是符号链接，发布会停止。
 4. 工作流验证每个归档的 SHA-256，再用 [gh release create --verify-tag](https://cli.github.com/manual/gh_release_create) 发布三个归档及 `SHA256SUMS`。工作流不会创建标签、提交或覆盖已有发布。发布后从公开页面下载并核验三个归档。
