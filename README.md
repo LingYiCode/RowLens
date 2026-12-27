@@ -11,15 +11,15 @@
 
 ## 开始使用
 
-首次打开时，按[六步引导](docs/design.md#第一次核对示例)在实际界面核对一笔订单。按 `Esc` 跳过，随时从 **帮助 → 操作引导** 重看。已有表格或结果时，练习结束会回到原来的工作区。
+**Windows x64 用户**可从 [Releases](https://github.com/LingYiCode/RowLens/releases/latest) 下载文件名以 `-setup-x64.exe` 结尾的安装程序，按中文向导安装到当前账户，从开始菜单打开「行鉴 RowLens」。安装和对账均无需管理员权限。也可选择 ZIP 便携版，完整解压后直接运行。
 
-从 [Releases](https://github.com/LingYiCode/RowLens/releases) 获取对应平台的压缩包，解压后打开桌面程序。每个包也包含命令行工具。
+首次打开时，按[六步引导](docs/design.md#第一次核对示例)在实际界面核对一笔订单。原表不变。按 `Esc` 跳过，随时从 **帮助 → 操作引导** 重看。已有表格或结果时，练习结束会回到原来的工作区。
 
 | 平台 | 桌面程序 | 命令行 |
 | --- | --- | --- |
-| Windows x64 | `rowlens-desktop.exe` | `rowlens.exe` |
-| Linux x64 | `rowlens-desktop` | `rowlens` |
-| macOS Apple Silicon | `RowLens.app` | `rowlens` |
+| Windows x64 | 安装版从开始菜单打开，ZIP 版双击 `rowlens-desktop.exe` | `rowlens.exe` |
+| Linux x64 | 解压 tar.gz 后运行 `./rowlens-desktop` | `rowlens` |
+| macOS Apple Silicon | 解压 tar.gz 后打开 `RowLens.app` | `rowlens` |
 
 Windows 版未做代码签名，macOS 版采用临时签名，未经 Apple 公证。系统可能提示安全警告或阻止打开。下载后请按 [构建与发布说明](docs/automation.md) 校验 SHA-256。Linux 版基于 Ubuntu 24.04 构建，桌面端需要图形会话、可用的图形驱动和中文字体。表情和生僻字依赖本机字体，缺字时仍可核对差异位置的 Unicode 编码。
 
@@ -47,7 +47,7 @@ Windows 版未做代码签名，macOS 版采用临时签名，未经 Apple 公�
 
 ## 命令行
 
-在解压目录运行。Windows PowerShell 将 `./rowlens` 写成 `.\rowlens.exe`。
+在解压目录或安装目录运行。Windows 默认安装目录为 `%LOCALAPPDATA%\Programs\RowLens`，PowerShell 中将 `./rowlens` 写成 `.\rowlens.exe`。
 
 ```sh
 ./rowlens demo --progress --json --csv diff.csv --html review.html

@@ -1,12 +1,20 @@
 # 行鉴 RowLens 使用说明
 
-解压整个压缩包后启动桌面程序。行鉴直接在本机读写数据，无需启动服务或安装 Node.js。
+行鉴在本机对账，保留原表。安装和日常使用无需管理员权限，无需启动服务或安装 Node.js。
 
 | 系统 | 启动桌面端 | 运行命令行示例 |
 | --- | --- | --- |
-| Windows x64 | 双击 `rowlens-desktop.exe` | PowerShell 运行 `.\rowlens.exe demo --json` |
-| Linux x64 | 运行 `./rowlens-desktop` | `./rowlens demo --json` |
-| macOS Apple Silicon | 打开 `RowLens.app` | `./rowlens demo --json` |
+| Windows x64 | 开始菜单打开「行鉴 RowLens」，或在 ZIP 解压目录双击 `rowlens-desktop.exe` | 在程序目录打开 PowerShell，运行 `.\rowlens.exe demo --json` |
+| Linux x64 | 完整解压后运行 `./rowlens-desktop` | `./rowlens demo --json` |
+| macOS Apple Silicon | 完整解压后打开 `RowLens.app` | `./rowlens demo --json` |
+
+## Windows 安装与卸载
+
+从[正式发布页](https://github.com/LingYiCode/RowLens/releases/latest)下载 `-setup-x64.exe` 结尾的文件。Windows 版未做代码签名。先用 PowerShell 的 `Get-FileHash -Algorithm SHA256 文件名` 对照同一版的 `SHA256SUMS`。若系统策略阻止安装或要求管理员凭据，请取消并联系设备管理员。
+
+1. 双击安装程序。首次安装默认使用 `%LOCALAPPDATA%\Programs\RowLens`。也可以在本机固定磁盘上选择自己拥有且可写的独立文件夹。请勿选择系统目录或其他软件的安装目录。
+2. 选择是否创建桌面快捷方式，确认安装位置后开始安装。完成页默认勾选「打开行鉴」。如果 Windows 提示需要重启，请在重启后从开始菜单打开「行鉴 RowLens」。
+3. 升级前先关闭行鉴，重新运行安装程序会沿用原位置。需要换位置时，先从 Windows「设置 → 应用」卸载，再重新安装。卸载保留个人偏好和自己保存的文件。安装版和便携版共用当前账户的[外观与动效](#外观与动效)偏好。
 
 ## 第一次使用
 
@@ -71,6 +79,8 @@ HTML 最多收录 5,000 条差异，内嵌数据上限为 16 MiB。按 `/` 全�
 如果配置文件损坏或无法安全写入，新的设置仅本次有效。以 `--demo` 或 `--smoke-test` 启动不会读写偏好文件。离线报告在浏览器中单独保存外观选择。浏览器禁用本地存储时仍可切换，重新打开时恢复跟随系统。
 
 ## 大文件
+
+在 Windows 上，系统临时目录缺失或不可写时，行鉴会尝试在当前账户的本地应用数据目录创建本次专用的临时文件夹。正常退出时自动清理。手选工作盘无效或空间不足时，请换到已有且可写的文件夹。行鉴不会自行替换你指定的目录。
 
 开始前点选键页底部的 **工作盘**，可查看可用空间或选择临时文件夹，设置仅本次有效。可用量由该文件系统向当前进程报告，没有预留空间。虚拟磁盘、稀疏文件还可能先耗尽宿主磁盘。请分别为临时数据与导出结果留足空间。默认排序缓冲为 48 MiB，解析、索引和界面另占内存。
 

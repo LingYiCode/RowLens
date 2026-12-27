@@ -5,7 +5,7 @@
 | 工作流 | 触发条件 | 输出 |
 | --- | --- | --- |
 | [CI](../.github/workflows/ci.yml) | 拉取请求、推送到主分支、手动执行 | 三端构建、对账与报告测试、原生窗口验收。Linux 额外运行 actionlint、Clippy、格式和 Chrome 离线交互测试 |
-| [Packages](../.github/workflows/release.yml) | 手动执行或推送形如 `v1.2.3` 的版本标签 | 原生压缩包、SHA-256 校验值。仅版本标签推送发布 Release |
+| [Packages](../.github/workflows/release.yml) | 手动执行或推送形如 `v1.2.3` 的版本标签 | Windows 安装程序、三端压缩包、SHA-256 校验值。仅版本标签推送发布 Release |
 | [Dependency audit](../.github/workflows/audit.yml) | 主分支的锁文件或审计配置变化、手动执行 | Cargo 与 npm 安全公告检查，不改依赖、不创建提交或 PR |
 
 ## 手动打包
@@ -17,20 +17,33 @@ gh workflow run release.yml --ref main -f platform=windows
 gh run list --workflow release.yml --limit 5
 ```
 
-平台可选 `all`、`windows`、`linux`、`macos`。手动打包在所选平台复用 CI，以 release 配置测试、构建并验收实际二进制。工作流运行页提供 14 天的制品下载。解开外层制品后，同一目录有压缩包和校验文件。
+平台可选 `all`、`windows`、`linux`、`macos`。手动打包在所选平台复用 CI，以 release 配置测试、构建并验收实际二进制。工作流运行页提供 14 天的制品下载。解开外层制品后，每份安装程序或压缩包都附有对应的 `.sha256` 文件。
 
 | 运行器 | 架构 | 产物 |
 | --- | --- | --- |
-| Windows 2025 | x64 | ZIP 中有 `rowlens.exe` 和 `rowlens-desktop.exe` |
+| Windows 2025 | x64 | 安装程序和 ZIP 均包含 `rowlens.exe` 和 `rowlens-desktop.exe` |
 | Ubuntu 24.04 | x64 | tar.gz 中有 `rowlens` 和 `rowlens-desktop` |
 | macOS 26 | Apple Silicon | tar.gz 中有 `rowlens` 和 `RowLens.app` |
 
-Windows 构建没有代码签名。macOS 应用仅使用本机临时签名，未做开发者签名或公证。每个归档的 `README.md` 来自 [docs/quickstart.md](quickstart.md)，打包前请同步使用说明。工作流解压归档后运行真实二进制，完成以下检查。
+Windows 构建没有代码签名。macOS 应用仅使用本机临时签名，未做开发者签名或公证。安装程序和归档里的 `README.md` 均来自 [docs/quickstart.md](quickstart.md)，打包前请同步说明。
+
+### Windows 安装验收
+
+[打包脚本](../.github/scripts/package.py)从同一目录生成 ZIP 和 `RowLens-v版本号-setup-x64.exe`。目录只含两个可执行文件、使用说明和四份许可及声明文件。[Windows 构建脚本](../installer/windows/build.ps1)使用 [Windows 2025 运行器](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md)预装的 WiX 3 和 .NET Framework 编译器，生成供当前用户安装的包。
+
+仅在 GitHub 托管的 Windows 打包作业中运行[普通用户验收](../tests/windows-installer.ps1)。它使用隔离的标准账户核对安装、升级、卸载与个人数据保留。拉取请求和常规 CI 不创建测试账户。请勿在个人电脑上运行此脚本。
+
+手动打包后可下载独立的 `installer-preview` 制品，检查向导布局。预览仅含测试窗口，保留 7 天，不进入正式安装程序、压缩包或发布附件。
+
+### 三端程序验收
+
+工作流解压归档后运行真实二进制，完成以下检查。
 
 - 核对内置订单汇总、改名列及排除项，比较不同输入编码产生的导出结果。坏字符须报告文件侧别、逻辑记录号及原文件字节位置，不能留下部分汇总。
 - 用混合编码样例保存规则，核对列名、键序与排除项。检查覆盖保护、表头变更及规则与手工参数产生的导出是否一致。
 - 启动 GPUI 窗口，验证选键、查找、字段筛选、配对与只读复核。检查读取格式恢复、载入规则后的取消与确认、查看规则明细后返回的键盘焦点。
 - 在真实窗口中依次定位六个引导目标，核对示例单价和重播后的原工作区。后台任务返回模拟空间不足错误，分别检查工作盘、导出与规则保存的恢复入口。
+- Windows 核对桌面端与命令行的 `asInvoker` 清单，再将子进程的 `TMP` 和 `TEMP` 指向无效位置，核对示例、对账和引导。显式指定无效工作盘必须报错并保留原路径状态。
 - 核对 `--progress` 与 JSON 的输出通道。在 Unix 测试中向临时对账进程发送中断信号，检查退出码、临时文件清理与已忽略的挂机信号。
 - 全平台构建另设作业，逐字节比较三端的 `demo.csv`、`demo.html`、`scope.json`、`scope.csv` 和 `scope.html`。这些合成订单的导出样本保留 7 天。发布前还应人工检查不同缩放比例、原生菜单、文件选择器和导出位置。
 
@@ -38,10 +51,10 @@ Windows 构建没有代码签名。macOS 应用仅使用本机临时签名，未
 
 ## 发布与校验
 
-1. 同步根包、`crates/reconcile` 和 `package.json` 的版本及两个锁文件。按版本提交中文说明，例如 [v0.6.0.md](../.github/releases/v0.6.0.md)，核对下载链接和使用限制。
+1. 同步根包、`crates/reconcile` 和 `package.json` 的版本及两个锁文件。按版本提交中文说明，例如 [v0.6.1.md](../.github/releases/v0.6.1.md)，核对下载链接和使用限制。
 2. 在候选提交上运行 CI、Dependency audit 和全部平台的 Packages。核对测试、解压验收和跨平台比对结果，确认后推送指向该提交的 `v主版本.次版本.补丁` 标签。标签须与根 `Cargo.toml` 一致。
 3. 标签触发三端重新构建。发布任务只检出该提交中的 `.github/releases/`，优先使用与标签同名的 Markdown 文件。文件缺失时由 GitHub 自动生成说明。若文件为空或是符号链接，发布会停止。
-4. 工作流验证每个归档的 SHA-256，再用 [gh release create --verify-tag](https://cli.github.com/manual/gh_release_create) 发布三个归档及 `SHA256SUMS`。工作流不会创建标签、提交或覆盖已有发布。发布后从公开页面下载并核验三个归档。
+4. 工作流验证安装程序和三个归档的 SHA-256，再用 [gh release create --verify-tag](https://cli.github.com/manual/gh_release_create) 同时发布这四份文件及 `SHA256SUMS`。工作流不会创建标签、提交或覆盖已有发布。发布后从公开页面下载并逐个核验。
 
 在下载目录核对所需平台的哈希值，Windows 可使用 `Get-FileHash -Algorithm SHA256 文件名`，Linux 用 `sha256sum 文件名`，macOS 用 `shasum -a 256 文件名`。对照 Release 中的 `SHA256SUMS`。单个平台打包失败时，在 Actions 重跑失败的作业即可。
 
