@@ -47,7 +47,7 @@ jobs:
           path: packages
           merge-multiple: true
 
-      - name: Verify archives and publish the existing tag
+      - name: Verify installer and archives and publish the existing tag
         working-directory: packages
         shell: bash
         env:
@@ -55,12 +55,14 @@ jobs:
         run: |
           tag="$GITHUB_REF_NAME"
           files=(
+            "RowLens-$tag-setup-x64.exe"
             "RowLens-$tag-windows-x64.zip"
             "RowLens-$tag-linux-x64.tar.gz"
             "RowLens-$tag-macos-arm64.tar.gz"
           )
           : > SHA256SUMS
           for file in "${files[@]}"; do
+            [[ -s "$file" && ! -L "$file" ]]
             digest=$(sha256sum -- "$file")
             test "$digest" = "$(cat "$file.sha256")"
             echo "$digest" >> SHA256SUMS

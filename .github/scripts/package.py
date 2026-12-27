@@ -56,6 +56,27 @@ def anonymize_owner(member):
     return member
 
 
+def checksum(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    # Keep LF on Windows so sha256sum yields an exact match on Linux.
+    path.with_name(path.name + ".sha256").write_bytes(f"{digest.hexdigest()}  {path.name}\n".encode())
+    print(path, flush=True)
+
+
+def installer(payload, version, dest):
+    path = dest / f"RowLens-v{version}-setup-x64.exe"
+    subprocess.run([
+        "pwsh", "-NoProfile", "-NonInteractive", "-File", "installer/windows/build.ps1",
+        "-Payload", payload.resolve(), "-Version", version, "-Output", path.resolve(),
+    ], check=True)
+    if not path.is_file() or path.is_symlink() or path.stat().st_size == 0:
+        raise RuntimeError("Missing Windows setup executable")
+    checksum(path)
+
+
 def package(platform, version, binaries, dest):
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][\w.+-]+)?", version):
         raise ValueError("Unexpected package version")
@@ -73,17 +94,13 @@ def package(platform, version, binaries, dest):
             with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
                 for src in sorted(out.iterdir()):
                     archive.write(src, f"{base}/{src.name}")
+            # Build the installer from the exact same allowlisted payload.
+            installer(out, version, dest)
         else:
             path = dest / (base + ".tar.gz")
             with tarfile.open(path, "w:gz", compresslevel=6) as archive:
                 archive.add(out, arcname=base, filter=anonymize_owner)
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    # Keep LF even on Windows so sha256sum yields an exact match on Linux.
-    (dest / (path.name + ".sha256")).write_bytes(f"{digest.hexdigest()}  {path.name}\n".encode())
-    print(path, flush=True)
+    checksum(path)
     return path, base
 
 
