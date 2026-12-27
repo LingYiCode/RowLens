@@ -175,6 +175,12 @@ def verify_rules(binary, folder):
         def run(*args, code=0):
             result = subprocess.run([binary, *args], cwd=root, capture_output=True, timeout=30)
             expect("rules command exit", result.returncode, code)
+            if "--progress" in args and code == 0:
+                log = result.stderr.decode("utf-8")
+                for marker in ("读取原表", "读取新表", "对齐记录", "写入 CSV", "写入 HTML", "对账完成  临时峰值"):
+                    expect("progress on stderr", marker in log, True)
+                for private in (name, "scope.csv", "scope.html", "订单号", str(root)):
+                    expect("private values excluded from progress", private in log, False)
             return result.stdout
 
         save = ("rules", "save", "a", "b", *SCOPE_OPTIONS, "--left-encoding", "gbk",
@@ -196,7 +202,7 @@ def verify_rules(binary, folder):
         compare = ("compare", "a", "b", "--rules", name, "--json", "--temp-dir", ".",
                    "--csv", "scope.csv", "--html", "scope.html")
         run(*compare, "--left-delimiter", "auto", code=2)
-        expect("saved rule JSON", run(*compare), (folder / "scope.json").read_bytes())
+        expect("saved rule JSON", run(*compare, "--progress"), (folder / "scope.json").read_bytes())
         for export in ("scope.csv", "scope.html"):
             path = root / export
             expect("saved rule export", path.read_bytes() == (folder / export).read_bytes(), True)
@@ -228,7 +234,7 @@ os.execv(sys.argv[3], sys.argv[3:])
                                  (signal.SIGHUP, "default"), (signal.SIGHUP, "ignore")]:
             args = [sys.executable, "-c", launch, str(int(sig)), disposition, binary,
                     "compare", "a.csv", "a.csv", "-k", "id", "--memory-mib", "1",
-                    "--temp-dir", "scratch", "--csv", "out.csv", "--json"]
+                    "--temp-dir", "scratch", "--csv", "out.csv", "--json", "--progress"]
             with subprocess.Popen(args, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as job:
                 try:
                     deadline = time.monotonic() + 20
@@ -238,12 +244,13 @@ os.execv(sys.argv[3], sys.argv[3:])
                         time.sleep(0.002)
                     job.send_signal(sig)
                     job.send_signal(sig)
-                    out, _ = job.communicate(timeout=30)
+                    out, err = job.communicate(timeout=30)
                 finally:
                     if job.poll() is None:
                         job.kill()
             expect("scratch cleanup", list(scratch.iterdir()), [])
             expect("source unchanged", source.stat().st_size, size)
+            expect("completion only on success", "对账完成" in err.decode("utf-8"), disposition == "ignore")
             if disposition == "ignore":
                 expect("inherited ignored hangup", job.returncode, 0)
                 expect("completed rows", json.loads(out)["unchanged"], 250_000)

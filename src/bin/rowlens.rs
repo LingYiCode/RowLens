@@ -1,5 +1,6 @@
 //! Batch client. Machine-readable output goes to stdout, progress to stderr.
 mod interrupt;
+mod progress;
 
 use std::{
     io::{self, IsTerminal, Write},
@@ -11,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use reconcile::{
     ColumnPair, ColumnRules, ColumnScope, Comparison, Encoding, Input, InputSide, Kind, Options,
-    Phase, Progress, RuleSet, Summary, compare_with_profile, compare_with_rules, preview,
+    RuleSet, StorageMonitor, Summary, compare_with_profile, compare_with_rules, preview,
 };
 use rowlens::{report, sample};
 use serde::Serialize;
@@ -248,6 +249,9 @@ struct Params {
     /// 输出 JSON 汇总，便于脚本处理
     #[arg(long)]
     json: bool,
+    /// 在标准错误中分行报告阶段进度和临时文件逻辑大小，可与 --json 一起使用
+    #[arg(long)]
+    progress: bool,
     /// 若存在差异或待确认记录，输出结果后以状态码 1 退出
     #[arg(long)]
     fail_on_diff: bool,
@@ -335,40 +339,40 @@ fn run(mut options: Options, selection: Selection, params: Params) -> Result<Exi
     options.temp_dir = params.temp_dir;
     options.memory_mib = params.memory_mib as usize;
     let cancel = &interrupt::CANCELLED;
-    let interactive = io::stderr().is_terminal() && !params.json;
-    let progress = |p: Progress| {
-        if interactive {
-            let label = match p.phase {
-                Phase::ReadLeft => "读取原表",
-                Phase::ReadRight => "读取新表",
-                Phase::Merge => "对齐记录",
-                Phase::Export => "写入结果",
-            };
-            // A terminal hangup can also close stderr during cancellation.
-            let _ = write!(io::stderr(), "\r{label} {:>5.1}%    ", p.fraction() * 100.0);
+    let monitor = params.progress.then(StorageMonitor::default);
+    let mut log =
+        progress::Reporter::new(monitor.as_ref(), io::stderr().is_terminal() && !params.json);
+    let progress = |p| log.update(p, None);
+    let data = match (selection, &monitor) {
+        (Selection::Manual(rules), Some(m)) => {
+            m.compare_with_rules(&options, &rules, cancel, progress)
         }
-    };
-    let data = match selection {
-        Selection::Manual(rules) => compare_with_rules(&options, &rules, cancel, progress)?,
-        Selection::Saved(profile) => compare_with_profile(&options, &profile, cancel, progress)?,
-    };
+        (Selection::Saved(profile), Some(m)) => {
+            m.compare_with_profile(&options, &profile, cancel, progress)
+        }
+        (Selection::Manual(rules), None) => compare_with_rules(&options, &rules, cancel, progress),
+        (Selection::Saved(profile), None) => {
+            compare_with_profile(&options, &profile, cancel, progress)
+        }
+    }?;
     let kind = params.kind.map(Kind::from);
     // Reject an oversized HTML audit header before publishing either export.
     if params.csv.is_some() && params.html.is_some() && data.column_scope.is_some() {
         report::validate_html_header(&data, kind)?;
     }
     if let Some(output) = params.csv {
-        data.export_csv(&output, kind, true, cancel, progress)
+        data.export_csv(&output, kind, true, cancel, |p| log.update(p, None))
             .with_context(|| format!("写入 CSV 失败，目标为 {}", output.display()))?;
     }
     if let Some(output) = params.html {
-        report::export_html(&data, &output, kind, cancel, progress)
-            .with_context(|| format!("写入 HTML 失败，目标为 {}", output.display()))?;
-    }
-    if interactive {
-        let _ = writeln!(io::stderr(), "\r对账完成             ");
+        let matches = data.summary.count(kind);
+        report::export_html(&data, &output, kind, cancel, |p| {
+            log.update(p, Some(matches))
+        })
+        .with_context(|| format!("写入 HTML 失败，目标为 {}", output.display()))?;
     }
     print_summary(&data, params.json)?;
+    log.finish();
     Ok(
         if params.fail_on_diff && data.summary.total_differences() > 0 {
             ExitCode::FAILURE

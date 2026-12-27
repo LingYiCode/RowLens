@@ -38,6 +38,151 @@ fn report_data(path: &Path) -> Value {
 }
 
 #[test]
+fn progress_is_opt_in_and_preserves_stdout_status_and_exports() {
+    let base = tempdir().unwrap();
+    let logged = tempdir().unwrap();
+    let args = [
+        "demo",
+        "--json",
+        "--fail-on-diff",
+        "--temp-dir",
+        ".",
+        "--csv",
+        "private.csv",
+        "--html",
+        "private.html",
+    ];
+    let original = cli(base.path(), &args);
+    let mut with_progress = args.to_vec();
+    with_progress.push("--progress");
+    let observed = cli(logged.path(), &with_progress);
+    assert!(original.stderr.is_empty());
+    assert_eq!(observed.status.code(), Some(1));
+    assert_eq!(observed.stdout, original.stdout);
+    let log = String::from_utf8(observed.stderr).unwrap();
+    for event in [
+        "读取原表",
+        "读取新表",
+        "对齐记录 46/46 次记录访问",
+        "原表 22 行  新表 24 行",
+        "写入 CSV 14/14 条",
+        "写入 HTML 14/14 条",
+        "对账完成  临时峰值",
+    ] {
+        assert!(log.contains(event), "{log}");
+    }
+    for private in ["\r", "SO-", "白瓷手冲壶", "订单号", "private.", "rowlens-"] {
+        assert!(!log.contains(private), "{log}");
+    }
+    assert_eq!(log.matches("对账完成").count(), 1);
+    for name in ["private.csv", "private.html"] {
+        assert_eq!(
+            fs::read(base.path().join(name)).unwrap(),
+            fs::read(logged.path().join(name)).unwrap()
+        );
+    }
+    assert_eq!(fs::read_dir(logged.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn progress_handles_empty_inputs_and_distinguishes_truncated_html() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("a"), "id\n").unwrap();
+    fs::write(dir.join("b"), "id\n").unwrap();
+    let args = [
+        "compare",
+        "a",
+        "b",
+        "-k",
+        "id",
+        "--json",
+        "--progress",
+        "--temp-dir",
+        ".",
+        "--html",
+        "out.html",
+        "--csv",
+        "out.csv",
+    ];
+    let empty = cli(dir, &args);
+    assert!(empty.status.success());
+    let log = String::from_utf8(empty.stderr).unwrap();
+    for label in ["对齐记录", "写入 CSV", "写入 HTML"] {
+        assert_eq!(log.matches(&format!("{label} 0/0")).count(), 1, "{log}");
+    }
+    fs::remove_file(dir.join("out.html")).unwrap();
+    fs::remove_file(dir.join("out.csv")).unwrap();
+    let rows = (0..5001).fold(String::from("id\n"), |mut rows, n| {
+        use std::fmt::Write;
+        writeln!(&mut rows, "{n}").unwrap();
+        rows
+    });
+    fs::write(dir.join("b"), rows).unwrap();
+    let full = cli(dir, &args);
+    assert!(full.status.success());
+    let log = String::from_utf8(full.stderr).unwrap();
+    assert!(log.contains("写入 CSV 5001/5001 条"), "{log}");
+    assert!(log.contains("写入 HTML 5000/5000 条"), "{log}");
+    assert!(log.contains("共 5001 条，仅收录前 5000 条"), "{log}");
+    assert_eq!(report_data(&dir.join("out.html"))["truncated"], true);
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 4);
+}
+
+#[test]
+fn progress_does_not_claim_success_if_input_fails() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("left"), "id\n1\n").unwrap();
+    fs::write(dir.join("right"), b"id\n1\n\xff\n").unwrap();
+    let result = cli(
+        dir,
+        &[
+            "compare",
+            "left",
+            "right",
+            "-k",
+            "id",
+            "--progress",
+            "--temp-dir",
+            ".",
+            "--csv",
+            "out",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    let log = String::from_utf8(result.stderr).unwrap();
+    assert!(log.contains("读取新表"), "{log}");
+    assert!(!log.contains("对账完成"));
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+}
+
+#[test]
+fn closed_stderr_does_not_abort_export_or_skip_cleanup() {
+    let dir = tempdir().unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let result = Command::new(env!("CARGO_BIN_EXE_rowlens"))
+        .args([
+            "demo",
+            "--progress",
+            "--json",
+            "--temp-dir",
+            ".",
+            "--csv",
+            "out.csv",
+        ])
+        .current_dir(dir.path())
+        .stderr(writer)
+        .output()
+        .unwrap();
+    assert_eq!(stdout(result, 0)["changed"], 6);
+    assert!(dir.path().join("out.csv").is_file());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
 fn demo_exports_matching_json_csv_and_html_in_a_unicode_path() {
     let root = tempdir().unwrap();
     let dir = root.path().join("12 月账单");
