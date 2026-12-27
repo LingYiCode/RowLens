@@ -1,4 +1,10 @@
-//! Embedded Lucide line drawings, licensed under ISC/MIT. See assets/desktop/LICENSE-Lucide.
+//! Original RowLens artwork and rounded Lucide control icons.
+//! See assets/desktop/LICENSE-Lucide for the ISC/MIT terms on control icons.
+
+pub const BRAND: &[u8] = include_bytes!("../../assets/desktop/rowlens.svg");
+
+pub const BEFORE: &[u8] = include_bytes!("../../assets/desktop/before.svg");
+pub const AFTER: &[u8] = include_bytes!("../../assets/desktop/after.svg");
 
 // Keep stroke width and rounded caps consistent, with no runtime SVG building.
 macro_rules! glyph {
@@ -63,7 +69,7 @@ pub const HARD_DRIVE: &[u8] = glyph!(
 pub const CLOCK3: &[u8] = glyph!(r#"<circle cx="12" cy="12" r="10"/><path d="M12 6v6h4"/>"#);
 pub const X: &[u8] = glyph!(r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#);
 pub const KEY_ROUND: &[u8] = glyph!(
-    r#"<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/>"#
+    r#"<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r="1.3" stroke-width="1.6"/>"#
 );
 pub const ROTATE_CCW: &[u8] =
     glyph!(r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>"#);
@@ -95,3 +101,19 @@ pub const LIST_CHECKS: &[u8] = glyph!(
 pub const ROWS3: &[u8] = glyph!(
     r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M21 9H3"/><path d="M21 15H3"/>"#
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn themeable_svg_art_uses_rounded_strokes_and_no_fills() {
+        for art in [BRAND, BEFORE, AFTER, KEY_ROUND, CIRCLE_CHECK] {
+            let svg = std::str::from_utf8(art).unwrap();
+            assert!(svg.contains(r#"stroke-linejoin="round""#));
+            assert!(svg.contains(r#"stroke-linecap="round""#));
+            assert!(svg.contains(r#"fill="none""#));
+            assert_eq!(svg.matches("fill=").count(), 1);
+        }
+    }
+}

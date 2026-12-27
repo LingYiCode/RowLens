@@ -106,7 +106,7 @@ impl Desk {
                                 if count == 1 {
                                     "可继续勾选，组合多列匹配"
                                 } else {
-                                    "F6 切换  ·  Shift + ↑ ↓ 调整顺序"
+                                    "F6 切换  ·  Shift + 上下键 调整顺序"
                                 },
                                 12.,
                                 MUTED,
@@ -159,11 +159,11 @@ impl Desk {
             )
             .children(
                 [
-                    ("move-up", i::ARROW_UP, "上移  Shift + ↑", position > 0),
+                    ("move-up", i::ARROW_UP, "上移  Shift + 上键", position > 0),
                     (
                         "move-down",
                         i::ARROW_DOWN,
-                        "下移  Shift + ↓",
+                        "下移  Shift + 下键",
                         position + 1 < self.order.indices().len(),
                     ),
                     ("remove-key", i::X, "移除  Delete", true),

@@ -1,41 +1,14 @@
 //! Shared controls. The same color and order identify each table throughout a session.
-use std::borrow::Cow;
 use std::time::Duration;
 
 use gpui::{
-    AnyView, App, AssetSource, Context, Div, ElementId, FontWeight, SharedString, Stateful, Svg,
-    Window, div, prelude::*, px, svg,
+    AnyView, App, Context, Div, ElementId, FontWeight, SharedString, Stateful, Svg, Window, div,
+    prelude::*, px, svg,
 };
 
 use super::icons as i;
 
 pub(super) use super::theme::*;
-
-pub(super) struct Art;
-
-impl AssetSource for Art {
-    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
-        let sheet: &'static [u8] = match path {
-            "rowlens.svg" => include_bytes!("../../assets/desktop/rowlens.svg"),
-            "before.svg" => include_bytes!("../../assets/desktop/before.svg"),
-            "after.svg" => include_bytes!("../../assets/desktop/after.svg"),
-            "before-dark.svg" => include_bytes!("../../assets/desktop/before-dark.svg"),
-            "after-dark.svg" => include_bytes!("../../assets/desktop/after-dark.svg"),
-            _ => return Ok(None),
-        };
-        Ok(Some(Cow::Borrowed(sheet)))
-    }
-
-    fn list(&self, _: &str) -> anyhow::Result<Vec<SharedString>> {
-        Ok(vec![
-            "rowlens.svg".into(),
-            "before.svg".into(),
-            "after.svg".into(),
-            "before-dark.svg".into(),
-            "after-dark.svg".into(),
-        ])
-    }
-}
 
 pub(super) fn col() -> Div {
     div().flex().flex_col().min_w_0().min_h_0()
@@ -95,9 +68,8 @@ impl Theme {
             .border_1()
             .justify_center()
             .border_color(self.paint(if marked { GREEN } else { CONTROL }))
-            .bg(self.paint(if marked { GREEN } else { PAPER }))
             .when(marked, |el| {
-                el.child(self.icon(i::CHECK, 14.).text_color(self.paint(ON_GREEN)))
+                el.child(self.icon(i::CHECK, 15.).text_color(self.paint(GREEN)))
             })
     }
 

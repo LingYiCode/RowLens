@@ -193,7 +193,11 @@ impl Review {
 
     pub(super) fn field_name(&self, index: usize) -> String {
         if let Some(pair) = self.renamed(index) {
-            return format!("{} → {}", compact(&pair.left, 64), compact(&pair.right, 64));
+            return format!(
+                "{} 对应 {}",
+                compact(&pair.left, 64),
+                compact(&pair.right, 64)
+            );
         }
         self.comparison.headers.get(index).map_or_else(
             || format!("额外列 {}", index + 1 - self.comparison.headers.len()),

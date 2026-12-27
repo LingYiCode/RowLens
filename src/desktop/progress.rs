@@ -110,24 +110,16 @@ fn steps(ui: Theme, stage: Phase) -> Div {
                             .size(px(22.))
                             .rounded_full()
                             .justify_center()
-                            .bg(ui.paint(if active {
-                                GREEN
-                            } else if done {
-                                MINT
-                            } else {
-                                HEADER
-                            }))
+                            .border_1()
+                            .border_color(ui.paint(if active || done { GREEN } else { CONTROL }))
+                            .when(active, |s| s.shadow(ui.focus_ring(GREEN)))
                             .when(done, |s| {
                                 s.child(ui.icon(i::CHECK, 14.).text_color(ui.paint(GREEN)))
                             })
                             .when(!done, |s| {
                                 s.child(
-                                    ui.text(
-                                        (ix + 1).to_string(),
-                                        12.,
-                                        if active { ON_GREEN } else { MUTED },
-                                    )
-                                    .font_weight(FontWeight::SEMIBOLD),
+                                    ui.text((ix + 1).to_string(), 12., color)
+                                        .font_weight(FontWeight::SEMIBOLD),
                                 )
                             }),
                     )

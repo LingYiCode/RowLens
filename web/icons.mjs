@@ -41,21 +41,6 @@ function compactPng(source) {
 }
 
 const assets = new URL("../assets/desktop/", import.meta.url);
-// Keep the two document illustrations identical in shape across themes.
-// Only the paper, ruling and accent inks change in the dark variants.
-for (const [name, colors] of Object.entries({
-  before: { "#eff1ff": "#30395e", "#5361a7": "#b7c3ff", "#d7e0ff": "#384772", "#abbbec": "#7889bc" },
-  after: { "#e4f4ed": "#1d443b", "#106c5b": "#70d8b7", "#c5efdf": "#275c4e", "#91d6bc": "#579483" },
-})) {
-  const source = await readFile(new URL(name + ".svg", assets), "utf8");
-  const dark = source
-    .replace('stop-color="#fff"', 'stop-color="#212d31"')
-    .replace('stroke="#fff"', 'stroke="#16242a"')
-    .replace('stroke="white"', 'stroke="#a3b5bd"')
-    .replace(/#[a-f0-9]{6}/g, hex => colors[hex] ?? hex);
-  await writeFile(new URL(name + "-dark.svg", assets), dark);
-}
-
 const svg = await readFile(new URL("rowlens.svg", assets), "utf8");
 const browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : { channel: "chrome" });
 const sizes = [16, 20, 24, 28, 32, 40, 48, 64, 96, 128, 256];
@@ -68,22 +53,21 @@ try {
       const art = new DOMParser().parseFromString(svg, "image/svg+xml").documentElement;
       art.setAttribute("width", size);
       art.setAttribute("height", size);
-      // Preserve a clear gap between the two ledgers and the check at title-bar sizes.
+      // Title bars and reports use a transparent outline. Only the OS
+      // launcher gets an opaque backplate to work over arbitrary wallpaper.
+      art.setAttribute("stroke", "#fff");
+      const frame = art.querySelector("#rl-frame");
+      frame.setAttribute("fill", "#0c7866");
+      frame.setAttribute("stroke", "#0c7866");
+      const rows = art.querySelector("#rl-rows");
+      const check = art.querySelector("#rl-check");
       if (size <= 32) {
-        art.querySelector("#rl-shadow").remove();
-        const rows = art.querySelector("#rl-rows");
-        const check = art.querySelector("#rl-check");
-        const [left, right] = rows.children;
-        const top = size === 32 ? 17 : 16;
-        const next = { 16: 28, 20: 25.6 }[size] ?? 27;
-        rows.setAttribute("stroke-width", size <= 20 ? 6.5 : 5.5);
-        left.setAttribute("d", "M15 " + top + "H25M15 " + next + "H25");
-        right.setAttribute("d", "M39 " + top + "H49M39 " + next + "H40");
-        check.setAttribute("stroke-width", size <= 20 ? 7.8 : 7);
+        rows.setAttribute("stroke-width", size <= 20 ? 6 : 5);
+        check.setAttribute("stroke-width", size <= 20 ? 7 : 6);
         if (size <= 20) {
-          const tile = art.querySelector("#rl-tile");
-          tile.setAttribute("fill", "#117f6b");
-          tile.removeAttribute("stroke");
+          // Leave one clear pixel between the check and the second row.
+          rows.setAttribute("d", size === 16 ? "M14 14h12m12 0h12M14 26h12" : "M14.4 14.4H27.2M36.8 14.4H49.6M14.4 27.2H27.2");
+          check.setAttribute("d", "M14 40l12 10 24-23");
         }
       }
       const image = new Image();

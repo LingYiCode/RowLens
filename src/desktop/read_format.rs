@@ -388,7 +388,7 @@ impl Desk {
         {
             "两侧均需检查，修复此侧后将显示另一侧。"
         } else {
-            "← → 切换选项组，↑ ↓ 选择。"
+            "左右键 切换选项组，上下键 选择。"
         };
         col()
             .flex_none()
@@ -443,9 +443,9 @@ impl Desk {
                                 "完成"
                             })
                             .tooltip(ui.tip(if retry {
-                                "应用读取格式并重新预览    Ctrl / ⌘ + Enter"
+                                "应用读取格式并重新预览    Ctrl / Cmd + Enter"
                             } else {
-                                "返回样本预览    Ctrl / ⌘ + Enter"
+                                "返回样本预览    Ctrl / Cmd + Enter"
                             }))
                             .on_click(cx.listener(|app, _, w, cx| app.apply_read_format(w, cx))),
                     ),

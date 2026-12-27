@@ -41,6 +41,20 @@ try {
   const press = key => page.keyboard.press(key);
   const focused = selector => page.evaluate(s => document.activeElement.matches(s), selector);
   const query = locate("#query");
+  async function lineIcons() {
+    assert.equal(await locate("[data-icon]").count(), 0);
+    assert.ok(await locate("svg.icon").count() > 10);
+    assert.ok(await locate("svg.icon").evaluateAll(icons => icons.every(svg =>
+      svg.getAttribute("viewBox") === "0 0 24 24" && svg.getAttribute("aria-hidden") === "true" &&
+      svg.querySelector("path")?.getTotalLength() > 0)));
+    assert.ok(await locate("svg path, svg rect").evaluateAll(paths => paths.every(path => {
+      const style = getComputedStyle(path);
+      return style.fill === "none" && style.stroke !== "none" && parseFloat(style.strokeWidth) > 0 &&
+        style.strokeLinecap === "round" && style.strokeLinejoin === "round";
+    })));
+    assert.ok(await locate("select").evaluateAll(selects => selects.every(select =>
+      getComputedStyle(select).appearance === "none" && select.nextElementSibling?.matches("svg.icon"))));
+  }
   async function closeAndFocus(selector) {
     // Dialog close events run in a later task. Move focus before that event
     // to reproduce a quick tap on the next control without a timing gamble.
@@ -56,6 +70,8 @@ try {
   }
 
   await open(sample(173), "demo");
+  await lineIcons();
+  assert.equal(await locate("dialog[open]").count(), 0);
   assert.ok(await locate("#scope-open").isHidden());
   for (const width of [1440, 1024, 825, 390, 320]) {
     await page.setViewportSize({ width, height: 850 });
@@ -70,11 +86,23 @@ try {
       await locate("#sheet").waitFor({ state: "hidden" });
     } else {
       assert.equal(await locate("#fields tr").count(), 7);
-      await click("#changes-only");
+      await locate("#changes-only").focus();
+      await press("Space");
+      assert.ok(await locate("#changes-only").isChecked());
+      assert.ok(await locate("#changes-filter .icon:last-child").isVisible());
       assert.equal(await locate("#fields tr").count(), 3);
       await click("#changes-only");
+      assert.ok(await locate("#changes-filter .icon:last-child").isHidden());
     }
   }
+
+  await click("#help");
+  await locate("#guide dl").evaluate(node => node.scrollIntoView({ block: "end" }));
+  assert.ok(await locate("#guide").evaluate(d => d.scrollWidth <= d.clientWidth &&
+    d.querySelector("button").getBoundingClientRect().top >= d.getBoundingClientRect().top));
+  await snapshot("guide-320");
+  await click("#guide button");
+  assert.ok(await focused("#help"));
 
   await page.setViewportSize({ width: 1240, height: 700 });
   await click("#help");
@@ -450,6 +478,7 @@ try {
   assert.equal(await mode.inputValue(), "system");
   assert.equal(await page.evaluate(() => window.themeAtParse), "dark");
   await theme("dark");
+  await lineIcons();
   await locate(".data-row").nth(3).hover();
   await snapshot("dark-hover");
   await query.fill("杭州");
@@ -538,7 +567,10 @@ try {
   // A synchronous visibility probe can still see the closed dialog's state.
   await scopeHint.waitFor({ state: "visible" });
   assert.ok(await scopeTable.evaluate(t => t.scrollHeight > t.clientHeight && t.scrollTop === 0));
-  assert.equal(await scopeHint.textContent(), "↓ 向下滚动");
+  assert.equal(await scopeHint.textContent(), "向下滚动");
+  assert.ok(await locate("#scope-hint svg").isVisible());
+  await scopeTable.evaluate(t => { t.scrollTop = t.scrollHeight / 2 - t.clientHeight / 2; });
+  await page.waitForFunction(() => document.querySelector("#scope-hint").textContent === "上下滚动");
   await press("Enter");
   assert.ok(await focused(".scope-table"));
   await press("End");
@@ -621,9 +653,28 @@ try {
   await click("#scope-list .expand");
   assert.equal(await locate("#scope-list textarea").inputValue(), longName);
   await page.emulateMedia({ forcedColors: "active" });
+  await lineIcons();
   await snapshot("scope-wide-forced-320");
   assert.equal(await locate("#scope-list button").count(), 1);
   await click("#scope-close");
+
+  // The ban on decorative glyphs applies only to the UI. Source text is data.
+  const literal = String.fromCodePoint(0x1f680, 0x2192, 0x1f9fe);
+  const original = sample(1);
+  original.headers[2] = literal;
+  original.rows[0].left.values[2] = original.rows[0].right.values[2] = literal;
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await open(original, "literal");
+  await query.fill(literal);
+  assert.equal(await locate(".data-row").count(), 1);
+  assert.deepEqual(await locate("#fields tr").nth(2).locator(".value").allTextContents(), [literal, literal, literal]);
+  await locate("#changes-only").focus();
+  await press("Space");
+  assert.ok(await locate("#changes-only").isChecked());
+  assert.equal(await locate("#fields tr").count(), 3);
+  assert.ok(await locate("#changes-filter .icon:last-child").isVisible());
+  await query.fill("");
+  await snapshot("changes-forced");
   assert.deepEqual(errors, []);
   console.log("Offline report passed browser checks with 0–5,000 rows and up to 16,384 columns at 320–1,440 px.");
 } finally {

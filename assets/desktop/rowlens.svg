@@ -1,26 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64">
-  <defs>
-    <linearGradient id="rl-jade" x1=".15" y1="0" x2=".84" y2="1">
-      <stop stop-color="#1e9b83"/>
-      <stop offset=".46" stop-color="#087e6b"/>
-      <stop offset="1" stop-color="#04594e"/>
-    </linearGradient>
-    <linearGradient id="rl-rim" x2=".19" y2="1">
-      <stop stop-color="#e1fff8" stop-opacity=".45"/>
-      <stop offset=".5" stop-color="#a8f5db" stop-opacity=".1"/>
-      <stop offset="1" stop-color="#9de8d6" stop-opacity=".32"/>
-    </linearGradient>
-  </defs>
-  <path id="rl-tile" fill="url(#rl-jade)" stroke="url(#rl-rim)" stroke-width="1"
-        d="M32 1C43.8 1 49.9 1 54.5 4.1C56.9 5.6 58.4 7.1 59.9 9.5C63 14.1 63 20.2 63 32S63 49.9 59.9 54.5C58.4 56.9 56.9 58.4 54.5 59.9C49.9 63 43.8 63 32 63S14.1 63 9.5 59.9C7.1 58.4 5.6 56.9 4.1 54.5C1 49.9 1 43.8 1 32S1 14.1 4.1 9.5C5.6 7.1 7.1 5.6 9.5 4.1C14.1 1 20.2 1 32 1Z"/>
-  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
-    <g id="rl-rows" stroke-width="5.5">
-      <path stroke="#e0e7ff" d="M15.5 16.5H25.5M15.5 27H25.5"/>
-      <path stroke="#b6f9dc" d="M38.5 16.5H48.5M38.5 27H41"/>
-    </g>
-    <path id="rl-shadow" stroke="#003b36" stroke-opacity=".19" stroke-width="7.5" transform="translate(0 1.15)"
-          d="M15.5 39.7L23.7 47.2Q26.2 49.45 28.8 47.1L49.9 28.9"/>
-    <path id="rl-check" stroke="#fff" stroke-width="6.7"
-          d="M15.5 39.7L23.7 47.2Q26.2 49.45 28.8 47.1L49.9 28.9"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" id="rl-logo" width="128" height="128" viewBox="0 0 64 64"
+     fill="none" stroke="#106c5b" stroke-linecap="round" stroke-linejoin="round">
+  <rect id="rl-frame" x="4" y="4" width="56" height="56" rx="15" stroke-width="4.5"/>
+  <path id="rl-rows" d="M16 17h10m12 0h10M16 28h10m12 0h2" stroke-width="4.5"/>
+  <path id="rl-check" d="M16 40l10 9 22-20" stroke-width="5.3"/>
 </svg>

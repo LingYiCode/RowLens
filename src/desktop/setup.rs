@@ -1,6 +1,6 @@
 use gpui::{
     ClipboardEntry, Context, Div, ExternalPaths, FontWeight, ScrollStrategy,
-    UniformListScrollHandle, Window, div, img, prelude::*, px, uniform_list,
+    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 use reconcile::{Input, Preview};
 use std::{collections::HashMap, path::PathBuf};
@@ -826,12 +826,7 @@ impl Desk {
     fn drop_area(&self, side: usize, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let ui = self.theme;
         let dense = self.compact;
-        let art = match (side, ui) {
-            (0, Theme::Light) => "before.svg",
-            (0, Theme::Dark) => "before-dark.svg",
-            (_, Theme::Light) => "after.svg",
-            (_, Theme::Dark) => "after-dark.svg",
-        };
+        let art = if side == 0 { i::BEFORE } else { i::AFTER };
         let accent = if side == 0 { PURPLE } else { GREEN };
         let tint = if side == 0 { LILAC } else { MINT };
         ui.clickable(("drop", side))
@@ -865,8 +860,8 @@ impl Desk {
                 side,
             )))
             .child(
-                img(art)
-                    .w(px(if dense { 128. } else { 168. }))
+                ui.icon(art, if dense { 128. } else { 168. })
+                    .text_color(ui.paint(accent))
                     .h(px(if dense { 80. } else { 104. })),
             )
             .child(

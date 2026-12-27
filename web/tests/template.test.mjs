@@ -28,6 +28,13 @@ test("the offline report embeds the desktop mark", () => {
   assert.ok(report.includes(asset("svg").toString().trim()));
 });
 
+test("report controls use line icons, without pictographs or CSS text icons", () => {
+  // Check only the template, before Rust inserts unmodified source data.
+  assert.doesNotMatch(report, /[\p{Extended_Pictographic}\p{Emoji_Presentation}\p{Private_Use}\u2190-\u21ff\u2300-\u23ff\u25a0-\u27bf\u2b00-\u2bff]/u);
+  assert.doesNotMatch(report, /\bemoji\b|(?:^|[;{])content:\s*["'][^"']+/i);
+  assert.doesNotMatch(report, /<(?:image|text|foreignObject)\b|(?:^|[;{])fill:(?!none\b)/i);
+});
+
 test("both palettes meet text and control contrast thresholds", () => {
   const css = readFileSync(new URL("../report.css", import.meta.url), "utf8");
   const luminance = hex => {

@@ -346,7 +346,7 @@ impl Desk {
     fn shortcuts(&self) -> Div {
         let ui = self.theme;
         let cmd = if cfg!(target_os = "macos") {
-            "⌘"
+            "Cmd"
         } else {
             "Ctrl"
         };
@@ -358,17 +358,20 @@ impl Desk {
             ("打开订单示例", format!("{cmd} + Shift + O")),
             ("载入 / 保存对账规则", format!("{cmd} + Shift + L / S")),
             ("打开对比范围或规则明细", format!("{cmd} + Shift + M")),
-            ("上下移动或勾选匹配列", "↑  ↓     Space".to_owned()),
+            ("上下移动或勾选匹配列", "上下键     Space".to_owned()),
             ("搜索列名，回车勾选", format!("{cmd} + F")),
             ("切换匹配顺序面板", "F6".to_owned()),
-            ("调整顺序或移除选中列", "Shift + ↑ ↓   /   Del".to_owned()),
+            (
+                "调整顺序或移除选中列",
+                "Shift + 上下键   /   Del".to_owned(),
+            ),
             ("开始对账", format!("{cmd} + Enter")),
             ("查找匹配键或按列表序号跳转", format!("{cmd} + F / G")),
             ("查找下一条或上一条", "F3  /  Shift + F3".to_owned()),
             ("筛选字段名", format!("{cmd} + Shift + F")),
             ("筛选到一列时打开字段详情", format!("{cmd} + Enter")),
             ("切换差异分类", "1  –  5".to_owned()),
-            ("切换记录", "↑  ↓".to_owned()),
+            ("切换记录", "上下键".to_owned()),
             ("上一页或下一页", "Page Up / Down".to_owned()),
             ("复制所选匹配键", format!("{cmd} + C")),
             ("导出结果", format!("{cmd} + E")),
@@ -379,7 +382,7 @@ impl Desk {
         let scope_shortcuts = [
             ("切换列表与列名搜索", "F6".to_owned()),
             ("搜索两侧列名", format!("{cmd} + F")),
-            ("移动或翻页", "↑  ↓   Page Up / Down".to_owned()),
+            ("移动或翻页", "上下键   Page Up / Down".to_owned()),
             ("跳到首列或末列", "Home / End".to_owned()),
             ("切换待处理、已配对、已排除", format!("{cmd} + 1 / 2 / 3")),
             ("选对应列、配对、拆开或恢复", "Enter".to_owned()),
@@ -392,7 +395,7 @@ impl Desk {
             ("切换列表与列名搜索", "F6".to_owned()),
             ("搜索两侧列名", format!("{cmd} + F")),
             ("切换匹配键、已配对、已排除", format!("{cmd} + 1 / 2 / 3")),
-            ("移动或翻页", "↑  ↓   Page Up / Down".to_owned()),
+            ("移动或翻页", "上下键   Page Up / Down".to_owned()),
             ("跳到首列或末列", "Home / End".to_owned()),
             ("清空搜索或返回", "Esc".to_owned()),
         ];

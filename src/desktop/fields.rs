@@ -285,7 +285,7 @@ impl Desk {
     pub(super) fn field_tools(&self, r: &Review, cx: &mut Context<Self>) -> Div {
         let ui = self.theme;
         let shortcut = if cfg!(target_os = "macos") {
-            "按字段名筛选   ⌘ + Shift + F"
+            "按字段名筛选   Cmd + Shift + F"
         } else {
             "按字段名筛选   Ctrl + Shift + F"
         };
@@ -339,14 +339,14 @@ impl Desk {
             })
             .child(ui.rule())
             .child(
-                ui.symbol("row-up", i::ARROW_UP, "上一条列表记录   ↑")
+                ui.symbol("row-up", i::ARROW_UP, "上一条列表记录   上键")
                     .when(r.position() == 0, |b| b.opacity(0.35).cursor_default())
                     .when(r.position() > 0, |b| {
                         b.on_click(cx.listener(|app, _, _, cx| app.move_row(false, false, cx)))
                     }),
             )
             .child(
-                ui.symbol("row-down", i::ARROW_DOWN, "下一条列表记录   ↓")
+                ui.symbol("row-down", i::ARROW_DOWN, "下一条列表记录   下键")
                     .when(r.position() + 1 >= total, |b| {
                         b.opacity(0.35).cursor_default()
                     })

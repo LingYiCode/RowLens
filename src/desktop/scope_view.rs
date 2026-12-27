@@ -38,7 +38,7 @@ impl Desk {
             .when_some(scoped, |b, p| {
                 b.child(format!("{} 对", number(p.names.len() as u64)))
             })
-            .tooltip(ui.tip(format!("{summary}   Ctrl / ⌘ + Shift + M")))
+            .tooltip(ui.tip(format!("{summary}   Ctrl / Cmd + Shift + M")))
             .on_click(cx.listener(|view, _, w, cx| view.open_scope(w, cx)))
     }
 
@@ -218,7 +218,7 @@ impl Desk {
                         .tooltip(ui.tip(if blocked {
                             "请先配对或排除所有待处理列"
                         } else {
-                            "确认并返回   Ctrl / ⌘ + Enter"
+                            "确认并返回   Ctrl / Cmd + Enter"
                         })),
                 )
             });
@@ -239,7 +239,7 @@ impl Desk {
                             ui.ghost("scope-undo")
                                 .child(ui.icon(i::ROTATE_CCW, 14.))
                                 .child("撤销")
-                                .tooltip(ui.tip("撤销上一步   Ctrl / ⌘ + Z"))
+                                .tooltip(ui.tip("撤销上一步   Ctrl / Cmd + Z"))
                                 .on_click(cx.listener(|app, _, w, cx| app.scope_undo(w, cx))),
                         )
                     }),
@@ -259,7 +259,7 @@ impl Desk {
                                         .text_color(ui.paint(GREEN))
                                         .font_weight(FontWeight::SEMIBOLD)
                                 })
-                                .tooltip(ui.tip(format!("{name}   Ctrl / ⌘ + {}", index + 1)))
+                                .tooltip(ui.tip(format!("{name}   Ctrl / Cmd + {}", index + 1)))
                                 .on_click(
                                     cx.listener(move |app, _, w, cx| app.scope_tab(cat, w, cx)),
                                 )

@@ -68,14 +68,14 @@ impl Desk {
             .text_color(ui.paint(GREEN))
             .child("查看明细")
             .child(ui.icon(i::CHEVRON_RIGHT, 14.))
-            .tooltip(ui.tip("查看完整键序、配对和排除项    Ctrl / ⌘ + Shift + M"))
+            .tooltip(ui.tip("查看完整键序、配对和排除项    Ctrl / Cmd + Shift + M"))
             .on_click(cx.listener(|app, _, w, cx| app.view_rule_scope(w, cx)))
     }
 
     pub(super) fn rule_actions(&self, cx: &mut Context<Self>) -> Div {
         let ui = self.theme;
         let cmd = if cfg!(target_os = "macos") {
-            "⌘"
+            "Cmd"
         } else {
             "Ctrl"
         };

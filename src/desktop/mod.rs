@@ -34,7 +34,7 @@ use std::{
 use gpui::{
     Animation, AnimationExt, App, Bounds, Context, Div, ExternalPaths, FocusHandle, FontWeight,
     KeyDownEvent, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
-    div, ease_out_quint, img, prelude::*, px, size,
+    div, ease_out_quint, prelude::*, px, size,
 };
 use tempfile::TempDir;
 
@@ -56,76 +56,72 @@ pub fn run() -> anyhow::Result<()> {
     let status = completion.clone();
     let problem = Rc::new(RefCell::new(None));
     let startup_error = problem.clone();
-    gpui_platform::application()
-        .with_assets(Art)
-        .run(move |cx: &mut App| {
-            menu::install(cx);
-            cx.set_window_appearance(preferences.values.get().appearance.window_override());
-            let on_exit = preferences.clone();
-            cx.on_app_quit(move |cx| {
-                let save = on_exit.save(cx);
-                async move {
-                    let _ = save.await;
-                }
-            })
-            .detach();
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit()
-                }
-            })
-            .detach();
+    gpui_platform::application().run(move |cx: &mut App| {
+        menu::install(cx);
+        cx.set_window_appearance(preferences.values.get().appearance.window_override());
+        let on_exit = preferences.clone();
+        cx.on_app_quit(move |cx| {
+            let save = on_exit.save(cx);
+            async move {
+                let _ = save.await;
+            }
+        })
+        .detach();
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
 
-            let screen = cx.primary_display().map(|screen| screen.bounds().size);
-            let width = screen.map_or(START_WIDTH, |s| {
-                (f32::from(s.width) - 56.).clamp(MIN_WIDTH, START_WIDTH)
-            });
-            let height = screen.map_or(START_HEIGHT, |s| {
-                (f32::from(s.height) - 88.).clamp(MIN_HEIGHT, START_HEIGHT)
-            });
-            let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
-            let open = cx.open_window(
-                WindowOptions {
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("行鉴 RowLens".into()),
-                        ..Default::default()
-                    }),
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
-                    app_id: Some("RowLens".into()),
-                    #[cfg(target_os = "linux")]
-                    icon: image::load_from_memory(include_bytes!(
-                        "../../assets/desktop/rowlens.png"
-                    ))
+        let screen = cx.primary_display().map(|screen| screen.bounds().size);
+        let width = screen.map_or(START_WIDTH, |s| {
+            (f32::from(s.width) - 56.).clamp(MIN_WIDTH, START_WIDTH)
+        });
+        let height = screen.map_or(START_HEIGHT, |s| {
+            (f32::from(s.height) - 88.).clamp(MIN_HEIGHT, START_HEIGHT)
+        });
+        let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+        let open = cx.open_window(
+            WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("行鉴 RowLens".into()),
+                    ..Default::default()
+                }),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
+                app_id: Some("RowLens".into()),
+                #[cfg(target_os = "linux")]
+                icon: image::load_from_memory(include_bytes!("../../assets/desktop/rowlens.png"))
                     .ok()
                     .map(|img| std::sync::Arc::new(img.into_rgba8())),
-                    ..Default::default()
-                },
-                move |window, cx| {
-                    cx.new(move |cx| {
-                        let mut desk = Desk::new(preferences, window, cx);
-                        if is_smoke {
-                            desk.smoke = Some((0, status));
-                        }
-                        if is_smoke || demo {
-                            desk.open_sample(!is_smoke, cx);
-                        } else if !args.is_empty() {
-                            desk.place_files(0, args.into_iter().map(PathBuf::from).collect(), cx);
-                        }
-                        desk
-                    })
-                },
-            );
-            cx.spawn(async move |cx| {
-                if let Err(error) = open.await {
-                    *startup_error.borrow_mut() = Some(error);
-                    cx.update(|cx| cx.quit());
-                } else {
-                    cx.update(|cx| cx.activate(true));
-                }
-            })
-            .detach();
-        });
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(move |cx| {
+                    let mut desk = Desk::new(preferences, window, cx);
+                    if is_smoke {
+                        desk.smoke = Some((0, status));
+                    }
+                    if is_smoke || demo {
+                        desk.open_sample(!is_smoke, cx);
+                    } else if !args.is_empty() {
+                        desk.place_files(0, args.into_iter().map(PathBuf::from).collect(), cx);
+                    }
+                    desk
+                })
+            },
+        );
+        cx.spawn(async move |cx| {
+            if let Err(error) = open.await {
+                *startup_error.borrow_mut() = Some(error);
+                cx.update(|cx| cx.quit());
+            } else {
+                cx.update(|cx| cx.activate(true));
+            }
+        })
+        .detach();
+    });
     if let Some(e) = problem.take() {
         return Err(e);
     }
@@ -460,7 +456,7 @@ impl Desk {
             .bg(ui.paint(PAPER))
             .border_b_1()
             .border_color(ui.paint(LINE))
-            .child(img("rowlens.svg").size(px(32.)))
+            .child(ui.icon(i::BRAND, 32.).text_color(ui.paint(GREEN)))
             .child(ui.text("行鉴", 18., INK).font_weight(FontWeight::BOLD))
             .child(
                 ui.text("RowLens", 15., TEXT)

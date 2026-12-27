@@ -569,7 +569,7 @@ impl Desk {
                 if self.column_query.value.is_empty() && !invalid {
                     d.child(ui.text(
                         if cfg!(target_os = "macos") {
-                            "⌘ F"
+                            "Cmd + F"
                         } else {
                             "Ctrl F"
                         },

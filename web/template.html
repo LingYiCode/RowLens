@@ -29,7 +29,8 @@
       </select>
       <span data-icon="down"></span>
     </label>
-    <button type="button" class="subtle" id="help" aria-label="查看快捷键与说明" title="快捷键与说明 (?)">
+    <button type="button" class="subtle" id="help" aria-label="查看快捷键与说明" title="快捷键与说明 (?)"
+            aria-haspopup="dialog" aria-controls="guide">
       <span data-icon="help"></span><span class="wide-label">使用说明</span>
     </button>
   </header>
@@ -82,7 +83,7 @@
         <span id="range"></span>
         <div class="pages">
           <button class="square" id="prev-page" type="button" aria-label="上一页" title="上一页 (Page Up)"><span data-icon="left"></span></button>
-          <label><select id="pages" aria-label="跳到指定页"></select><span data-icon="down"></span></label>
+          <label class="dropdown"><select id="pages" aria-label="跳到指定页"></select><span data-icon="down"></span></label>
           <button class="square" id="next-page" type="button" aria-label="下一页" title="下一页 (Page Down)"><span data-icon="right"></span></button>
         </div>
       </footer>
@@ -93,7 +94,7 @@
         <button type="button" class="square narrow" id="back" aria-label="返回差异记录"><span data-icon="left"></span></button>
         <h2>字段对照</h2>
         <button type="button" id="field-open" class="subtle" aria-controls="field-find"
-                aria-label="按字段名筛选" aria-keyshortcuts="Control+Shift+F Meta+Shift+F" title="按字段名筛选 (Ctrl / ⌘ + Shift + F)">
+                aria-label="按字段名筛选" aria-keyshortcuts="Control+Shift+F Meta+Shift+F" title="按字段名筛选 (Ctrl / Cmd + Shift + F)">
           <span data-icon="search"></span><span>筛选字段</span>
         </button>
         <div class="search" id="field-find" hidden>
@@ -104,8 +105,8 @@
         </div>
         <div id="record-nav">
           <span id="position"></span>
-          <button class="square" id="previous" type="button" aria-label="上一条" title="上一条 (↑)"><span data-icon="up"></span></button>
-          <button class="square" id="next" type="button" aria-label="下一条" title="下一条 (↓)"><span data-icon="down"></span></button>
+          <button class="square" id="previous" type="button" aria-label="上一条" title="上一条 (上方向键)"><span data-icon="up"></span></button>
+          <button class="square" id="next" type="button" aria-label="下一条" title="下一条 (下方向键)"><span data-icon="down"></span></button>
         </div>
       </header>
       <div id="detail">
@@ -117,7 +118,7 @@
           <span id="field-count" role="status"></span>
           <label id="changes-filter">
             <input type="checkbox" id="changes-only">
-            <span aria-hidden="true"></span>只看变更列
+            <span data-icon="check"></span>只看变更列
           </label>
         </div>
         <div class="columns">
@@ -150,12 +151,15 @@
     </header>
     <p id="scope-summary"></p>
     <div class="scope-tools">
-      <select id="scope-view" aria-label="查看范围" aria-controls="scope-list">
-        <option value="pairs">全部配对</option>
-        <option value="keys">匹配键</option>
-        <option value="renamed">不同列名</option>
-        <option value="ignored">已排除</option>
-      </select>
+      <label class="dropdown">
+        <select id="scope-view" aria-label="查看范围" aria-controls="scope-list">
+          <option value="pairs">全部配对</option>
+          <option value="keys">匹配键</option>
+          <option value="renamed">不同列名</option>
+          <option value="ignored">已排除</option>
+        </select>
+        <span data-icon="down"></span>
+      </label>
       <div class="search">
         <span data-icon="search"></span>
         <input id="scope-query" type="search" enterkeyhint="search" autocomplete="off" spellcheck="false"
@@ -196,19 +200,20 @@
       <button type="button" aria-label="关闭说明" class="square"><span data-icon="close"></span></button>
     </header>
     <p>全量统计包含两张原始表中的全部数据记录。分类和搜索只针对本报告中实际收录的差异。多个关键词用空格分隔，需同时匹配。</p>
-    <p id="scope-help" hidden>按 Ctrl / ⌘ + Shift + M 查看对比范围。匹配键按选取顺序编号。筛选字段支持两侧列名，已排除列仅保留列名。列数异常的记录可能带有额外字段，请在分享前复查。</p>
-    <p>按字段名筛选只影响右侧显示。搜索记录仍包含未显示字段的值。筛选字段时按 ↑ ↓ 切换记录，按回车返回列表并保留筛选。</p>
+    <p id="scope-help" hidden>按 Ctrl / Cmd + Shift + M 查看对比范围。匹配键按选取顺序编号。筛选字段支持两侧列名，已排除列仅保留列名。列数异常的记录可能带有额外字段，请在分享前复查。</p>
+    <p>筛选字段只影响字段对照。搜索记录仍包含未显示字段的值。筛选时可用上下方向键切换记录，按回车返回列表并保留筛选。</p>
     <p>点击变更列的字段名，查看首处不同。位置从 1 开始，按 Unicode 码点计数。组合符和换行符分别计数，U+ 后的数字标明具体码点。</p>
     <p>记录号从表头 1 开始，带换行的字段仍属于同一条记录。待确认按每条来源记录计数。空值、缺少字段和另一侧无记录（—）有不同含义。</p>
     <p>本报告包含导出的字段值。在发送给其他人之前，请确认其中没有敏感信息。</p>
     <h3>键盘操作</h3>
+    <p>在 Mac 上，用 Command 代替 Ctrl。</p>
     <dl>
-      <div><dt>搜索报告</dt><dd><kbd>/</kbd> 或 <kbd>Ctrl / ⌘ + F</kbd></dd></div>
+      <div><dt>搜索报告</dt><dd><kbd>/</kbd> 或 <kbd>Ctrl + F</kbd></dd></div>
       <div><dt>搜索框内下一条</dt><dd><kbd>Enter</kbd> 或 <kbd>F3</kbd></dd></div>
       <div><dt>搜索框内上一条</dt><dd><kbd>Shift + Enter</kbd></dd></div>
-      <div><dt>筛选字段</dt><dd><kbd>Ctrl / ⌘ + Shift + F</kbd></dd></div>
-      <div><dt>筛选到一列变更时查看差异</dt><dd><kbd>Ctrl / ⌘ + Enter</kbd></dd></div>
-      <div><dt>切换记录</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd></div>
+      <div><dt>筛选字段</dt><dd><kbd>Ctrl + Shift + F</kbd></dd></div>
+      <div><dt>查看筛选出的单列差异</dt><dd><kbd>Ctrl + Enter</kbd></dd></div>
+      <div><dt>切换记录</dt><dd><kbd>上方向键</kbd> <kbd>下方向键</kbd></dd></div>
       <div><dt>翻页</dt><dd><kbd>Page Up</kbd> <kbd>Page Down</kbd></dd></div>
       <div><dt>第一条或最后一条</dt><dd><kbd>Home</kbd> <kbd>End</kbd></dd></div>
       <div><dt>关闭弹窗或清除搜索</dt><dd><kbd>Esc</kbd></dd></div>

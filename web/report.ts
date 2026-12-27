@@ -18,6 +18,8 @@ const paths = {
   right: "m10 5 7 7-7 7",
   up: "m5 15 7-7 7 7",
   down: "m5 9 7 7 7-7",
+  both: "m6 9 6-6 6 6M6 15l6 6 6-6",
+  check: "m6 12 4 4 8-8",
   arrow: "M4 12h16m-6-6 6 6-6 6",
   key: "M12 8a5 5 0 1 1-1-3 5 5 0 0 1 1 3Zm-1 3 10 10m-4-4 3-3",
   Changed: "M13 20h8M4.5 14.5 15.2 3.8a3 3 0 0 1 4.2 4.2L8.7 18.7 3 20.2zM13.8 5.2 18 9.4",
@@ -39,6 +41,7 @@ function icon(name: keyof typeof paths) {
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("class", "icon");
   svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
   const path = document.createElementNS(ns, "path");
   path.setAttribute("d", paths[name]);
   svg.append(path);
@@ -161,7 +164,7 @@ function appendText(container: HTMLElement, raw: string, label: string, hint?: H
     };
     container.append(expand);
   } else if (!raw.trim()) {
-    container.append(el("small", "whitespace", `空白字符 × ${raw.length}`));
+    container.append(el("small", "whitespace", `${raw.length} 个空白字符`));
   }
 }
 
@@ -195,7 +198,7 @@ function columnScope(scope: ColumnScope) {
   const summary = `保留 ${num(scope.pairs.length)} 对 · 异名 ${num(renamed)} 对 · 排除 A ${num(scope.ignored_left.length)} 列 / B ${num(scope.ignored_right.length)} 列`;
   text("#scope-summary", summary);
   text("#scope-count", num(scope.pairs.length) + " 对");
-  open.title = summary + " (Ctrl / ⌘ + Shift + M)";
+  open.title = summary + " (Ctrl / Cmd + Shift + M)";
   open.hidden = get("#scope-help").hidden = false;
   get(".top").classList.add("scoped");
   let composing = false;
@@ -206,9 +209,11 @@ function columnScope(scope: ColumnScope) {
     const bottom = table.scrollHeight - table.clientHeight;
     hint.hidden = bottom < 2;
     if (hint.hidden) return;
-    const message = table.scrollTop < 1 ? "↓ 向下滚动" :
-      table.scrollTop >= bottom - 1 ? "↑ 向上滚动" : "↕ 上下滚动";
-    if (hint.textContent !== message) hint.textContent = message;
+    const direction = table.scrollTop < 1 ? "down" : table.scrollTop >= bottom - 1 ? "up" : "both";
+    if (hint.dataset.direction === direction) return;
+    hint.dataset.direction = direction;
+    const message = { down: "向下滚动", up: "向上滚动", both: "上下滚动" };
+    hint.replaceChildren(icon(direction), message[direction]);
   }
   const resize = new ResizeObserver(scrollHint);
   resize.observe(table);
