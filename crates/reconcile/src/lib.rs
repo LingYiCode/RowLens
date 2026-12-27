@@ -25,7 +25,7 @@ pub use encoding::Encoding;
 pub use monitor::{StorageMonitor, StorageUsage};
 pub use rules::{HeaderChange, RuleSet};
 use serde::Serialize;
-pub use space::{available_space, temporary_space};
+pub use space::{available_space, temporary_space, workspace as temporary_workspace};
 use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, Error>;

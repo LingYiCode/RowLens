@@ -5,7 +5,9 @@ use std::path::Path;
 
 use crate::Result;
 
-pub(crate) fn workspace(root: Option<&Path>) -> Result<tempfile::TempDir> {
+/// Create a unique workspace. Explicit locations are never substituted.
+/// Dropping the returned guard removes only this workspace and its contents.
+pub fn workspace(root: Option<&Path>) -> Result<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
     builder.prefix("rowlens-");
     #[cfg(unix)]
@@ -24,7 +26,47 @@ pub(crate) fn workspace(root: Option<&Path>) -> Result<tempfile::TempDir> {
     {
         return Ok(dir);
     }
+    #[cfg(windows)]
+    {
+        // Windows resolves TMP/TEMP without checking whether the directory
+        // exists or allows writes. Never change process-wide environment
+        // variables, create the specified parent, or use the current directory.
+        let system = writable_workspace(&builder, &std::env::temp_dir());
+        user_fallback(&builder, system, dirs::cache_dir)
+    }
+    #[cfg(not(windows))]
     Ok(builder.tempdir()?)
+}
+
+#[cfg(any(windows, test))]
+fn writable_workspace(
+    builder: &tempfile::Builder<'_, '_>,
+    root: &Path,
+) -> io::Result<tempfile::TempDir> {
+    if !root.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let dir = builder.tempdir_in(root)?;
+    // An ACL may allow directory creation but disallow creating files in it.
+    drop(tempfile::tempfile_in(dir.path())?);
+    Ok(dir)
+}
+
+#[cfg(any(windows, test))]
+fn user_fallback(
+    builder: &tempfile::Builder<'_, '_>,
+    system: io::Result<tempfile::TempDir>,
+    local: impl FnOnce() -> Option<std::path::PathBuf>,
+) -> Result<tempfile::TempDir> {
+    match system {
+        Ok(dir) => Ok(dir),
+        // Never silently move a large job when the selected volume fills up.
+        Err(error) if crate::storage_full(&error) => Err(error.into()),
+        Err(error) => {
+            let root = local().ok_or(error)?;
+            Ok(writable_workspace(builder, &root)?)
+        }
+    }
 }
 
 /// Probe the same writable location a comparison would use. This creates
@@ -94,6 +136,39 @@ pub fn available_space(_: &Path) -> io::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_or_denied_defaults_recover_only_inside_the_user_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("已有文件");
+        std::fs::write(&file, "preserve").unwrap();
+        let builder = tempfile::Builder::new();
+        for invalid in [
+            writable_workspace(&builder, &file),
+            writable_workspace(&builder, &root.path().join("missing")),
+            writable_workspace(&builder, Path::new("relative")),
+            Err(io::ErrorKind::PermissionDenied.into()),
+        ] {
+            let dir = user_fallback(&builder, invalid, || Some(root.path().to_owned())).unwrap();
+            assert_eq!(dir.path().parent(), Some(root.path()));
+            std::fs::write(dir.path().join("sample"), "temporary").unwrap();
+            drop(dir);
+            assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+        }
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "preserve");
+    }
+
+    #[test]
+    fn valid_or_full_workspaces_do_not_consult_a_fallback() {
+        let builder = tempfile::Builder::new();
+        let default_dir = tempfile::tempdir().unwrap();
+        user_fallback(&builder, Ok(default_dir), || unreachable!()).unwrap();
+        for kind in [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded] {
+            let error = user_fallback(&builder, Err(kind.into()), || unreachable!()).unwrap_err();
+            assert!(crate::storage_full(&error));
+        }
+        assert!(user_fallback(&builder, Err(io::ErrorKind::NotFound.into()), || None).is_err());
+    }
 
     #[test]
     fn probes_an_explicit_location_without_touching_neighboring_files() {

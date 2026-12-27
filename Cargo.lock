@@ -4239,6 +4239,7 @@ version = "0.6.0"
 dependencies = [
  "crc32fast",
  "csv",
+ "dirs",
  "encoding_rs",
  "lz4_flex",
  "memchr",

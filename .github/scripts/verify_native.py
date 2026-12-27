@@ -261,6 +261,28 @@ os.execv(sys.argv[3], sys.argv[3:])
             expect("no partial exports", {p.name for p in root.iterdir()}, {"a.csv", "scratch"})
 
 
+def unavailable_temp(folder):
+    # Change only the child process. A file cannot serve as a temporary directory.
+    blocked = folder / "示例.csv"
+    return {**os.environ, "TMP": str(folder / "missing"), "TEMP": str(blocked)}
+
+
+def verify_windows_workspace(binary, folder, expected):
+    env = unavailable_temp(folder)
+    for temporary in (env, {**env, "TMP": env["TEMP"]}):
+        output = subprocess.check_output(
+            [binary, "demo", "--json"], cwd=folder, env=temporary, timeout=30
+        )
+        expect("sample and comparison with invalid Windows temp", json.loads(output), expected)
+    bad = subprocess.run(
+        [binary, "demo", "--temp-dir", "missing", "--json"],
+        cwd=folder, env=env, capture_output=True, timeout=30,
+    )
+    if bad.returncode == 0 or (folder / "missing").exists():
+        raise RuntimeError("Explicit workspace was created or silently replaced")
+    print("Invalid Windows TMP/TEMP recovered. Explicit workspace honored.")
+
+
 def verify_cli(binary, folder):
     def run(*args):
         return subprocess.check_output(
@@ -273,6 +295,8 @@ def verify_cli(binary, folder):
         "新增 3    删除 2    修改 6    待确认 3 条源记录",
     ])
     demo = dict(left_rows=22, right_rows=24, added=3, removed=2, changed=6, conflicts=3, unchanged=13)
+    if os.name == "nt":
+        verify_windows_workspace(binary, folder, demo)
     expect("default JSON bytes", run("demo", "--json"),
            json.dumps(demo, separators=(",", ":")).encode() + b"\n")
     expect("default CSV bytes", hashlib.sha256((folder / "示例.csv").read_bytes()).hexdigest(), DEMO_CSV)
@@ -329,11 +353,14 @@ def verify_binaries(binaries, snapshot_dir=None, cli_only=False):
                 desktop = bundle / "Contents/MacOS/rowlens-desktop"
             # Supply an explicit stderr handle to the console-less Windows GUI.
             smoke = subprocess.run([desktop, "--smoke-test"],
+                                   env=unavailable_temp(folder) if os.name == "nt" else None,
                                    cwd=folder, stderr=subprocess.PIPE, timeout=90)
             for line in smoke.stderr.splitlines():
                 if smoke.returncode or line.startswith((b"Digit advances (", b"Interactive guide: ")):
                     print(line.decode("utf-8", errors="replace"), flush=True)
             smoke.check_returncode()
+            if b"Interactive guide: 6 visible targets, price comparison and replay verified" not in smoke.stderr:
+                raise RuntimeError("Native six-step guide did not report completion")
             print("Native window smoke test passed.")
 
 

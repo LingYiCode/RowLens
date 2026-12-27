@@ -20,4 +20,5 @@ thiserror = "2"
 rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 
 [target.'cfg(windows)'.dependencies]
+dirs = "6"
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
