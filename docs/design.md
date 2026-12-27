@@ -2,6 +2,19 @@
 
 点击「载入示例」后，可以用同一组订单试选匹配键、查找记录、导出报告。长备注与 500 列宽表的截图另用合成数据演示。macOS 请用 `⌘` 替代文中的 `Ctrl`。
 
+## 第一次核对示例
+
+首次普通启动会直接进入导入页。点击高亮按钮或按回车，使用内置订单练习。按 `Esc`、点击「跳过」或直接拖入自己的文件，都可以离开引导。
+
+![在实际导入页点亮载入示例按钮](images/guide-start.png)
+
+1. 点「载入示例」，依次勾选「订单号」「明细编号」。同一订单有多件商品，要用这两列共同确定一条记录。
+2. 点「开始对账」，选「修改」看到 6 条记录。点第一条的「单价」，核对 `168.00` 变为 `158.00`。点「完成引导」后可继续浏览，不会自动导出。
+
+![第六步在实际差异中核对原表和新表的单价](images/guide-price.png)
+
+按 `F1` 或打开「帮助」，选择「操作引导」重看。有已选文件或结果时，会在同一窗口单独练习。完成、跳过或按 `Ctrl+W` 可返回原来的记录、筛选条件和焦点。`Ctrl+Q` 退出整个应用。普通「载入示例」仍会预选两列。
+
 ## 选表
 
 左侧 A 是原表，右侧 B 是新表。字母与紫、绿两色从导入一直沿用到字段对照。可以同时选择两份文件，也可以分开拖入。方向选反时，在预览页点击中间的交换按钮。
@@ -41,6 +54,18 @@ UTF-16 文件须选择正确的字节序，若有 BOM 则须与选择一致。GB
 示例使用「订单号」和「明细编号」共同确定一条记录。若底部提示重复或空键，点击提示可定位相应样本。样本检查仅覆盖预览记录，点击「开始对账」才会核对全表。
 
 ![按原表和新表的样本选列，在右侧调整匹配顺序](images/setup.png)
+
+## 工作盘与对账进度
+
+开始对账前点「工作盘」，或在偏好设置里更换临时文件夹。行鉴会在后台尝试创建和移除一个空的临时目录，检查所在文件系统向当前进程报告的可用量。读数只供参考，**不会预留空间**。虚拟磁盘或稀疏文件可能先受宿主物理磁盘限制。工作盘仅本次有效，恢复「自动选择」可撤销指定。
+
+![分阶段核对合成订单，显示临时文件大小、峰值和工作盘可用空间](images/progress.png)
+
+- **进度**　先整理原表与新表，再核对记录。百分比只代表当前阶段。多轮归并可能重复访问记录。显示「收尾」时仍在处理，完成以结果页为准。很快结束的任务会直接显示结果。
+- **空间**　临时大小和峰值按本次对账保留的分段、差异文件与索引的逻辑长度统计，不含另存的导出。实际占用受文件系统影响。运行中的可用量取最近读数，读取失败或过期时显示「未知」。
+- **取消与重试**　按 `Esc` 请求取消，等清理结束再操作。关闭正在对账、导出或保存规则的窗口会先询问。工作盘空间不足时可换目录，保留两份表和匹配设置，重新开始对账。保存结果或规则时空间不足则另选保存位置，已成功写出的完整文件仍保留。
+
+命令行的 `compare` 和 `demo` 支持 `--progress --json`。标准错误逐段记录输入字节、两侧行数、归并访问次数、临时文件大小与峰值，以及可读到的工作盘空间。导出时还会报告已处理条数和 HTML 截断情况。标准输出保留 JSON。
 
 ## 复用对账规则
 
@@ -113,21 +138,27 @@ UTF-16 文件须选择正确的字节序，若有 BOM 则须与选择一致。GB
 
 ![在浏览器中离线复核导出的差异](images/report.png)
 
+报告的[深色外观](images/report-dark.png)沿用桌面端的线条图标。CSV 为降低执行公式的风险，可能让 `-20.00` 和原本带单引号的 `'-20.00` 导出成相同文本。请保留源文件，精确复核时查看桌面端或报告已收录的原值。
+
 有变化的字段名带有下划线和箭头，点击可查看首处不同。只筛到一个变更列时也可按 `Ctrl+Enter` 打开。超过 160 位的字段可以「展开全文」。按 `Esc` 返回当前字段，再次按下可结束字段筛选。旧报告的界面随文件保存，要使用新版界面请重新导出。
 
 下图在 500 列的订单中搜索「杭州」，再按 `Ctrl+Shift+F` 输入「结算金额 450」。右侧只显示这一列，左侧全文搜索仍包含隐藏的城市列。清除字段筛选后，报告会回到包含第 450 列的字段页。手机上点一条记录展开[窄屏详情](images/fields-mobile.png)，用上方箭头切换记录。
 
-![用一列结算金额核对 103 条记录](images/fields.png)
+![在全文搜索命中项里逐条核对第 450 列](images/fields.png)
 
 ## 外观与动效
 
-桌面右上角打开「偏好设置」或按 `Ctrl+,`，可切换跟随系统、浅色和深色。只想取消动画时，勾选「减少动态效果」即可。「恢复跟随系统」让动效再次采用系统设置。桌面端仅保存这两项偏好，[偏好文件位置](quickstart.md#外观与动效)因平台而异。
+桌面右上角打开「偏好设置」或按 `Ctrl+,`，可切换跟随系统、浅色和深色。只想取消动画时，勾选「减少动态效果」即可。「恢复跟随系统」让动效再次采用系统设置。[本地偏好文件](quickstart.md#外观与动效)只记住外观、动效和是否已看过引导。
 
-![切换到深色，同时保持动效跟随系统](images/preferences.png)
+![在偏好设置中使用深色和减少动态效果](images/preferences.png)
 
 报告右上角可单独切换外观。浏览器拒绝本地存储时，手动选择仅本次有效。中文、表情符号和数字字宽依赖设备字体。Linux 可安装 Noto Sans CJK 和 Noto Color Emoji。缺字时，可通过 `U+` 编码核对差异。
 
 ## 图标与界面取舍
+
+**首次引导。** 参考 [Hermes Agent 桌面引导](https://github.com/NousResearch/hermes-agent/blob/main/apps/desktop/src/components/onboarding/guide.tsx)与[统一图标入口](https://github.com/NousResearch/hermes-agent/blob/main/apps/desktop/src/lib/icons.ts)。行鉴让提示跟随真实按钮，点击后直接操作示例。图标使用圆角线条，真实数据与文件名中的字符照原文显示。
+
+**大文件。** [DuckDB 的临时空间问题](https://github.com/duckdb/duckdb/issues/16213)和 [HandBrake 的容量反馈](https://github.com/HandBrake/HandBrake/issues/5612)促使我们把工作盘放到对账前。参考 [GNOME 进度指引](https://developer.gnome.org/hig/patterns/feedback/progress-bars.html)，按可测量的阶段给出进度，避免靠输入体积猜测总耗时或空间需求。
 
 [Wealthfolio 用户](https://github.com/wealthfolio/wealthfolio/issues/1643)反馈无法保存 CSV 配对模板，[Portfolio Performance 用户](https://github.com/portfolio-performance/portfolio/issues/1607)提到反复导入需要重选格式。参考 [OpenRefine 的可复用操作](https://openrefine.org/docs/manual/running)和 [Actual Budget 的列名预览](https://actualbudget.org/docs/transactions/importing/)，行鉴将规则保存到用户选择的文件，并在应用前提供只读明细，便于检查排除项和文件方向。
 
@@ -139,7 +170,7 @@ UTF-16 文件须选择正确的字节序，若有 BOM 则须与选择一致。GB
 
 **长字段。** [WinMerge 用户报告](https://github.com/WinMerge/winmerge/issues/2050)指出长行里的差异容易落在屏幕外，[DBeaver 用户](https://github.com/dbeaver/dbeaver/issues/42336)希望长单元格可以换行。行鉴保留紧凑的记录列表，在打开字段详情时才计算第一个不同码点。关闭弹窗按 [W3C 对话框交互指南](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/)恢复焦点，报告在[强制颜色模式](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/At-rules/%40media/forced-colors)使用系统高亮色和对应文字色。
 
-**真实使用问题。** 其他桌面应用的用户曾报告[同形图标容易误点](https://github.com/openai/codex/issues/32096)、[深色底辨识困难](https://github.com/super-productivity/super-productivity/issues/6600)和[高分屏图标模糊](https://github.com/anefzaoui/misterdownloadmanager/issues/3521)。行鉴用双栏账行和跨栏的白勾表达对账，把放大镜留给查找。桌面与报告共用[同一份图稿](../assets/desktop/rowlens.svg)，按[系统图标尺寸](https://learn.microsoft.com/en-us/windows/apps/design/style/iconography/app-icon-construction)单独调整小尺寸的间距和笔画。
+**真实使用问题。** 其他桌面应用的用户曾报告[同形图标容易误点](https://github.com/openai/codex/issues/32096)、[深色底辨识困难](https://github.com/super-productivity/super-productivity/issues/6600)和[高分屏图标模糊](https://github.com/anefzaoui/misterdownloadmanager/issues/3521)。行鉴用双栏账行和跨栏的线条勾表达对账，把放大镜留给查找。桌面与报告共用[同一份图稿](../assets/desktop/rowlens.svg)，按[系统图标尺寸](https://learn.microsoft.com/en-us/windows/apps/design/style/iconography/app-icon-construction)单独调整小尺寸的间距和笔画。
 
 **颜色与层级。** 针对[红绿色觉差异影响复核](https://github.com/openai/codex/issues/10492)的反馈，四类差异都配有文字与不同形状的符号。控件轮廓参考 [W3C 非文本对比度指南](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html)。借鉴 [Linear 的界面调整](https://linear.app/now/behind-the-latest-design-refresh)和 [Mobbin 的导入导出案例](https://mobbin.com/explore/web/flows/importing-exporting)，优先展示当前任务，保留稳定的列宽和按钮位置。
 
