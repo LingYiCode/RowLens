@@ -257,12 +257,14 @@ pub(super) fn number(n: u64) -> String {
 }
 
 pub(super) fn bytes(n: u64) -> String {
-    match n {
-        0..1024 => format!("{n} B"),
-        1024..1048576 => format!("{:.1} KiB", n as f64 / 1024.),
-        1048576..1073741824 => format!("{:.1} MiB", n as f64 / 1048576.),
-        _ => format!("{:.2} GiB", n as f64 / 1073741824.),
+    const UNITS: [&str; 7] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+    if n < 1024 {
+        return format!("{n} B");
     }
+    let rank = n.ilog2() / 10;
+    let value = n as f64 / (1_u64 << (rank * 10)) as f64;
+    let digits = if rank < 3 { 1 } else { 2 };
+    format!("{value:.digits$} {}", UNITS[rank as usize])
 }
 
 pub(super) fn elapsed(duration: Duration) -> String {
@@ -284,6 +286,15 @@ mod tests {
         assert_eq!(number(999), "999");
         assert_eq!(number(68_001_000), "68,001,000");
         assert_eq!(number(u64::MAX), "18,446,744,073,709,551,615");
+    }
+
+    #[test]
+    fn file_sizes_and_large_volumes_fit_the_progress_panel() {
+        assert_eq!(bytes(0), "0 B");
+        assert_eq!(bytes(1536), "1.5 KiB");
+        assert_eq!(bytes(1 << 30), "1.00 GiB");
+        assert_eq!(bytes(1 << 40), "1.00 TiB");
+        assert_eq!(bytes(u64::MAX), "16.00 EiB");
     }
 
     #[test]

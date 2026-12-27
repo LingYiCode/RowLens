@@ -7,7 +7,7 @@ use super::{
     work::{Job, TaskType},
 };
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, relative};
-use reconcile::{Phase, Progress};
+use reconcile::{Phase, Progress, StorageUsage};
 
 impl Job {
     pub(super) fn title(&self) -> &'static str {
@@ -139,6 +139,32 @@ fn steps(ui: Theme, stage: Phase) -> Div {
     )
 }
 
+fn storage_row(ui: Theme, usage: StorageUsage) -> impl IntoElement {
+    let counters = [
+        ("临时文件", bytes(usage.temporary_bytes)),
+        ("峰值", bytes(usage.peak_bytes)),
+        (
+            "工作盘可用",
+            usage.available_bytes.map_or_else(|| "未知".into(), bytes),
+        ),
+    ];
+    row()
+        .id("storage-usage")
+        .h(px(24.))
+        .gap(px(8.))
+        .child(ui.icon(i::HARD_DRIVE, 16.).text_color(ui.paint(MUTED)))
+        .children(counters.into_iter().map(|(label, value)| {
+            row()
+                .flex_1()
+                .gap(px(6.))
+                .child(ui.text(label, 13., MUTED).flex_none())
+                .child(ui.text(value, 13., TEXT).truncate())
+        }))
+        .tooltip(ui.tip(
+            "临时文件按本次对账的文件长度统计。实际占用受文件系统影响，可用空间取工作盘近期读数。",
+        ))
+}
+
 impl Desk {
     pub(super) fn progress_view(&self, job: &Job, cx: &mut Context<Self>) -> Div {
         let ui = self.theme;
@@ -237,6 +263,9 @@ impl Desk {
                                 )
                         })),
                 )
+            })
+            .when_some(job.storage.as_ref(), |card, storage| {
+                card.child(storage_row(ui, storage.snapshot()))
             })
             .child(
                 row()

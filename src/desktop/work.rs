@@ -1,7 +1,7 @@
 //! No table I/O on GPUI's event thread. Keep only the newest progress event.
 use super::{Desk, dialogs::Dialog, icons as i, review::Review, setup::Source};
 use gpui::{Context, Window};
-use reconcile::{Comparison, Difference, Kind, Options, Progress};
+use reconcile::{Comparison, Difference, Kind, Options, Progress, StorageMonitor};
 use std::{
     ops::Range,
     path::PathBuf,
@@ -123,6 +123,7 @@ fn shifted_hit(hits: &Range<u64>, base: u64, steps: i64) -> Option<u64> {
 
 pub(super) struct Job {
     pub(super) mode: TaskType,
+    pub(super) storage: Option<StorageMonitor>,
     since: Instant,
     handle: Option<JoinHandle<anyhow::Result<Output>>>,
     stop: Arc<AtomicBool>,
@@ -204,6 +205,7 @@ impl Desk {
             Ok(handle) => {
                 self.job = Some(Job {
                     mode,
+                    storage: None,
                     since: Instant::now(),
                     handle: Some(handle),
                     stop,
@@ -466,11 +468,16 @@ impl Desk {
         );
         options.memory_mib = self.settings.memory_mib;
         options.temp_dir = self.settings.temp_dir.clone();
+        let monitor = StorageMonitor::default();
+        let worker = monitor.clone();
         self.launch(TaskType::Compare, cx, move |cancel, progress| {
-            let answer = reconcile::compare_with_profile(&options, &profile, cancel, progress)?;
+            let answer = worker.compare_with_profile(&options, &profile, cancel, progress)?;
             let first = answer.page(None, 0, PAGE)?;
             Ok(Output::Compared(Arc::new(answer), first))
         });
+        if let Some(job) = &mut self.job {
+            job.storage = Some(monitor);
+        }
     }
 
     pub(super) fn blocking_job(&self) -> bool {
@@ -608,6 +615,7 @@ mod tests {
     #[test]
     fn only_uninterrupted_comparisons_and_writes_need_confirmation() {
         let mut job = Job {
+            storage: None,
             mode: TaskType::Compare,
             since: Instant::now(),
             handle: None,
