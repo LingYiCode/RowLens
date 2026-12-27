@@ -70,14 +70,23 @@ function Invoke-Checked([string]$Exe, [string[]]$Options, [string]$Tmp = $bad, [
             throw "Uninstall dispatch failed ($actual)."
         }
         $work = Join-Path $good ('RowLens-Uninstall-' + $Matches[1])
+        if (!(Test-Path -LiteralPath "$work\RowLens-Uninstall.exe" -PathType Leaf)) {
+            throw 'Missing registered uninstall worker copy.'
+        }
+        if ((Get-FileHash -LiteralPath "$work\RowLens-Uninstall.exe").Hash -ne $imageHash) {
+            throw 'Uninstall worker hash differs from the registered original.'
+        }
         for ($i = 0; !(Test-Path -LiteralPath "$work\status") -and $i -lt 400; $i++) {
             Start-Sleep -Milliseconds 100
         }
-        if (!(Test-Path -LiteralPath "$work\status") -or
-            (Get-FileHash -LiteralPath "$work\RowLens-Uninstall.exe").Hash -ne $imageHash) {
-            throw 'Verified uninstall worker did not report its final status.'
+        if (!(Test-Path -LiteralPath "$work\status")) { throw 'Verified uninstall worker has not finished.' }
+        $status = [IO.File]::ReadAllText("$work\status")
+        if ($status -notmatch '^(\d+) (handoff|remove|complete) ([0-9A-F]{8})$') { throw 'Invalid worker response.' }
+        $actual = [int]$Matches[1]
+        $stage = if ($Code -eq 0) { 'complete' } else { 'remove' }
+        if ($Matches[2] -ne $stage -or $actual -ne $Code) {
+            throw "Uninstall worker expected $stage, got $status."
         }
-        $actual = [int][IO.File]::ReadAllText("$work\status")
     }
     if ($actual -ne $Code) {
         $detail = ($stderr.Result -split '\r?\n' | Where-Object { $_ -match '^RowLens [A-Za-z ]+ error [0-9A-F]{8}$' }) -join ' '

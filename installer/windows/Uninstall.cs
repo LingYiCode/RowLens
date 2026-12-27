@@ -71,7 +71,7 @@ internal static class Uninstall
         }
     }
 
-    static void Remove(int parentId, ref string testFolder)
+    static void Remove(int parentId, ref string testFolder, ref string stage)
     {
         string folder = Path.GetDirectoryName(Self);
         string name = Path.GetFileName(folder);
@@ -85,13 +85,17 @@ internal static class Uninstall
         string original;
         using (var parent = Process.GetProcessById(parentId))
         using (var ready = EventWaitHandle.OpenExisting(EventPrefix + session.ToString("N"))) {
+            // GetProcessById is lazy. Keep the original process handle through
+            // ExitCode; WaitForExit alone can close its temporary wait handle.
+            if (parent.Handle == IntPtr.Zero) throw new IOException("无法确认原卸载程序。");
             original = parent.MainModule.FileName;
             Verified(original);
+            testFolder = folder;
             ready.Set();
             if (!parent.WaitForExit(30000) || parent.ExitCode != 0)
                 throw new IOException("原卸载程序尚未正常退出。");
         }
-        testFolder = folder;
+        stage = "remove";
         using (Installation.Exclusive()) {
             var state = Verified(original);
             using (var changes = new Changes(state)) {
@@ -121,15 +125,18 @@ internal static class Uninstall
         if (!worker && !quiet && MessageBox.Show("确定卸载行鉴？\n对账文件、保存的规则和偏好设置都会保留。",
             Installation.Title, MessageBoxButtons.OKCancel, MessageBoxIcon.None,
             MessageBoxDefaultButton.Button2) != DialogResult.OK) return 1602;
-        int result = 1603;
+        int result = 1603, detail = 0;
+        string stage = "handoff";
         string testFolder = null;
         try {
             if (worker) {
-                Remove(parentId, ref testFolder);
+                Remove(parentId, ref testFolder, ref stage);
+                stage = "complete";
                 if (!quiet) MessageBox.Show("行鉴已卸载。", Installation.Title);
             } else HandOff(quiet);
             result = 0;
         } catch (Exception error) {
+            detail = error.HResult;
             Console.Error.WriteLine("RowLens uninstall error " + error.HResult.ToString("X8"));
             if (!quiet) MessageBox.Show(error is IOException ? error.Message :
                 "卸载未完成。请关闭行鉴，检查当前用户的文件夹权限后重试。", Installation.Title);
@@ -139,7 +146,7 @@ internal static class Uninstall
         if (quiet && testFolder != null && IsTest()) {
             string file = Path.Combine(testFolder, "status.tmp");
             using (var output = new StreamWriter(new FileStream(file, FileMode.CreateNew, FileAccess.Write)))
-                output.Write(result);
+                output.Write(result + " " + stage + " " + detail.ToString("X8"));
             File.Move(file, Path.Combine(testFolder, "status"));
         }
         return result;
