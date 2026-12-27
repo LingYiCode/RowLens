@@ -1,4 +1,5 @@
 // Apache-2.0. The registered entry point accepts no paths or commands.
+using Microsoft.Win32.SafeHandles;
 using System;
 using System.IO;
 using System.Reflection;
@@ -7,35 +8,41 @@ using System.Windows.Forms;
 
 internal static class Uninstall
 {
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    struct Operation
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFile(string path, uint access, FileShare share, IntPtr security,
+                                            FileMode mode, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetFileInformationByHandle(SafeFileHandle file, int type, ref uint value, uint size);
+
+    static IOException RemovalError()
     {
-        public IntPtr Window;
-        public uint Action;
-        public string Source;
-        public string Destination;
-        public ushort Flags;
-        public bool Cancelled;
-        public IntPtr Mappings;
-        public string Progress;
+        int error = Marshal.GetLastWin32Error();
+        Console.Error.WriteLine("RowLens removal error " + error.ToString("X8"));
+        return new IOException("无法移除卸载程序，请检查文件占用、权限和文件系统支持后重试。");
     }
 
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-    static extern int SHFileOperation(ref Operation request);
-
-    static void RecycleSelf(string path)
+    static void RemoveRegisteredSelf(Installation state)
     {
-        // Only move the registered, still-running uninstaller. No wildcard,
-        // recursive deletion, shell command, helper process or startup task.
-        const ushort Silent = 4, NoConfirm = 16, AllowUndo = 64, NoErrorUI = 1024, NoRecursion = 4096;
-        var request = new Operation {
-            Action = 3, Source = path + "\0", Flags = Silent | NoConfirm | AllowUndo | NoErrorUI | NoRecursion
-        };
-        int status = SHFileOperation(ref request);
-        if (File.Exists(path)) {
-            Console.Error.WriteLine("RowLens recycle error " + status.ToString("X8"));
-            throw new IOException("无法移走卸载程序。请检查回收站和文件占用后重试。");
+        // Windows 10+ supports unlinking a name on handle close. Existing
+        // handles stay valid until closed. Respect DELETE rights, sharing
+        // restrictions and the read-only attribute. Never use a caller path.
+        const uint Read = 0x80000000, Delete = 0x10000, OpenReparsePoint = 0x200000;
+        const int FileDispositionInfoEx = 21;
+        const uint DispositionDelete = 1, PosixSemantics = 2;
+        var self = Assembly.GetExecutingAssembly().Location;
+        using (var handle = CreateFile(self, Read | Delete, FileShare.Read | FileShare.Delete,
+                                      IntPtr.Zero, FileMode.Open, OpenReparsePoint, IntPtr.Zero)) {
+            if (handle.IsInvalid) throw RemovalError();
+            using (var stream = new FileStream(handle, FileAccess.Read)) {
+                if (Installation.Hash(stream) != state.Hashes[Installation.Uninstaller])
+                    throw new IOException("卸载程序已变化，请检查安装位置。");
+                uint mode = DispositionDelete | PosixSemantics;
+                if (!SetFileInformationByHandle(handle, FileDispositionInfoEx, ref mode, sizeof(uint)))
+                    throw RemovalError();
+            }
         }
+        if (File.Exists(self)) throw new IOException("卸载程序仍在使用中，请关闭后重试。");
     }
 
     static void Remove()
@@ -57,7 +64,7 @@ internal static class Uninstall
                     changes.Replace(Path.Combine(folder, name), null);
                 }
                 changes.Register(null);
-                RecycleSelf(self);
+                RemoveRegisteredSelf(state);
                 changes.Committed = true;
             }
             try { Directory.Delete(folder, false); }
