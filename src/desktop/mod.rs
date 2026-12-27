@@ -5,6 +5,7 @@ mod column_scope;
 mod dialogs;
 mod field_detail;
 mod fields;
+mod guide;
 mod icons;
 mod key_model;
 mod key_panel;
@@ -100,6 +101,12 @@ pub fn run() -> anyhow::Result<()> {
             move |window, cx| {
                 cx.new(move |cx| {
                     let mut desk = Desk::new(preferences, window, cx);
+                    let owner = cx.weak_entity();
+                    window.on_window_should_close(cx, move |window, cx| {
+                        owner
+                            .update(cx, |desk, cx| desk.close_window(window, cx))
+                            .unwrap_or(true)
+                    });
                     if is_smoke {
                         desk.smoke = Some((0, status));
                     }
@@ -107,6 +114,10 @@ pub fn run() -> anyhow::Result<()> {
                         desk.open_sample(!is_smoke, cx);
                     } else if !args.is_empty() {
                         desk.place_files(0, args.into_iter().map(PathBuf::from).collect(), cx);
+                    } else if !desk.preferences.values.get().guide_seen
+                        && desk.preferences.storage.get() == preferences::Storage::Local
+                    {
+                        desk.guide.step = guide::Step::Sample;
                     }
                     desk
                 })
@@ -146,6 +157,7 @@ struct Notice {
 }
 
 struct Desk {
+    guide: guide::Guide,
     theme: Theme,
     preferences: Rc<Preferences>,
     focus: FocusHandle,
@@ -190,12 +202,6 @@ struct Desk {
 
 impl Desk {
     fn new(preferences: Rc<Preferences>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let owner = cx.weak_entity();
-        window.on_window_should_close(cx, move |window, cx| {
-            owner
-                .update(cx, |desk, cx| desk.may_close(window, cx))
-                .unwrap_or(true)
-        });
         cx.observe_window_appearance(window, |view, w, cx| {
             let theme = view
                 .preferences
@@ -246,6 +252,7 @@ impl Desk {
         }
         font.features = gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]));
         Self {
+            guide: guide::Guide::default(),
             theme: preferences
                 .values
                 .get()
@@ -319,6 +326,9 @@ impl Desk {
         self.review = None;
         self.begin_transition();
         self.sample = None;
+        if self.guide.showing() {
+            self.guide.step = guide::Step::Sample;
+        }
         self.sources = [None, None];
         self.reset_preview();
         self.notice = None;
@@ -374,6 +384,9 @@ impl Desk {
             return;
         }
         self.from_keyboard = true;
+        if self.guide_key(key, cmd, window, cx) {
+            return;
+        }
         if key == "tab" {
             if stroke.modifiers.shift {
                 window.focus_prev(cx);
@@ -402,6 +415,8 @@ impl Desk {
             if key == "escape" {
                 self.cancel(cx);
             }
+        } else if key == "f1" {
+            self.show_dialog(Dialog::Shortcuts, window, cx);
         } else if cmd && key == "," {
             self.open_preferences(window, cx);
         } else if self.scope_editor.is_some() {
@@ -424,7 +439,7 @@ impl Desk {
                         || key == "enter" && self.focus.is_focused(window)))
         {
             self.lookup_key(key, cmd, stroke.modifiers.shift, window, cx);
-        } else if key == "f1" || (key == "?" && !self.column_query.focus.is_focused(window)) {
+        } else if key == "?" && !self.column_query.focus.is_focused(window) {
             self.show_dialog(Dialog::Shortcuts, window, cx);
         } else if cmd && key == "n" {
             self.reset(cx);
@@ -438,7 +453,8 @@ impl Desk {
     fn top_bar(&self, cx: &mut Context<Self>) -> Div {
         let ui = self.theme;
         let reviewing = self.review.is_some() && self.scope_editor.is_none();
-        let controls = !self.job.as_ref().is_some_and(Job::show_progress);
+        let controls =
+            !self.guide.is_practice() && !self.job.as_ref().is_some_and(Job::show_progress);
         let title = if let Some(job) = self.job.as_ref().filter(|job| job.show_progress()) {
             job.title()
         } else if self.scope_editor.is_some() {
@@ -463,7 +479,24 @@ impl Desk {
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(ui.rule().mx(px(6.)))
-            .child(ui.text(title, 14., MUTED))
+            .child(ui.text(
+                if self.guide.is_practice() {
+                    "示例练习"
+                } else {
+                    title
+                },
+                14.,
+                MUTED,
+            ))
+            .when(self.guide.is_practice(), |bar| {
+                bar.child(div().flex_1()).child(
+                    ui.ghost("return-practice")
+                        .child(ui.icon(i::ARROW_LEFT, 16.))
+                        .child("返回原工作区")
+                        .tooltip(ui.tip("保留原工作区和筛选条件。Ctrl / Cmd + Q 退出整个应用。"))
+                        .on_click(cx.listener(|v, _, w, cx| v.leave_guide(w, cx))),
+                )
+            })
             .child(div().flex_1())
             .when(
                 controls && !reviewing && self.scope_editor.is_none() && self.job.is_none(),
@@ -488,8 +521,8 @@ impl Desk {
                 bar.child(
                     ui.ghost("shortcuts")
                         .child(ui.icon(i::KEYBOARD, 17.))
-                        .when(!self.compact || !reviewing, |b| b.child("快捷键"))
-                        .tooltip(ui.tip("快捷键   F1"))
+                        .when(!self.compact || !reviewing, |b| b.child("帮助"))
+                        .tooltip(ui.tip("操作引导与快捷键   F1"))
                         .on_click(
                             cx.listener(|view, _, w, cx| {
                                 view.show_dialog(Dialog::Shortcuts, w, cx)
@@ -583,6 +616,12 @@ impl Desk {
 
 impl Render for Desk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(lesson) = &self.guide.practice {
+            if self.smoke.is_some() {
+                cx.on_next_frame(window, Self::smoke_frame);
+            }
+            return col().id("practice").size_full().child(lesson.clone());
+        }
         if self.finishing_exit {
             return col()
                 .id("finishing-exit")
@@ -671,7 +710,10 @@ impl Render for Desk {
             .text_color(ui.paint(INK))
             .text_size(px(14.))
             .font(self.font.clone())
-            .capture_any_mouse_down(cx.listener(|view, _, _, _| {
+            .capture_any_mouse_down(cx.listener(|view, _, window, cx| {
+                if view.dialog.is_none() {
+                    view.guide.previous_focus = window.focused(cx);
+                }
                 view.from_keyboard = false;
                 view.scroll_drag = None;
             }))
@@ -693,6 +735,13 @@ impl Render for Desk {
             )
             .child(self.top_bar(cx))
             .child(body)
+            .when(
+                self.guide.showing()
+                    && self.dialog.is_none()
+                    && self.job.is_none()
+                    && self.scope_editor.is_none(),
+                |root| root.child(self.guide_hint(cx)),
+            )
             .when_some(self.toast(cx), |root, toast| root.child(toast))
             .when_some(self.dialog.as_ref(), |root, dialog| {
                 root.child(self.dialog_view(dialog, window, cx))

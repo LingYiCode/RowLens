@@ -219,6 +219,12 @@ impl Desk {
                 Preview::new(fields[1], row.right.is_some()),
             ],
         };
+        if index == super::guide::PRICE
+            && self.guide.step == super::guide::Step::Price
+            && r.position() == 0
+        {
+            self.guide.step = super::guide::Step::Complete;
+        }
         self.show_dialog(Dialog::Field(Box::new(detail)), w, cx);
     }
 
@@ -229,6 +235,34 @@ impl Desk {
         col()
             .flex_none()
             .gap(px(11.))
+            .when(self.guide.step == super::guide::Step::Complete, |body| {
+                body.child(
+                    row()
+                        .gap(px(8.))
+                        .justify_between()
+                        .child(ui.text(
+                            {
+                                let [old, new] = r.field_values(index);
+                                format!(
+                                    "单价从 {} 变为 {}",
+                                    compact(old.unwrap_or_default(), 12),
+                                    compact(new.unwrap_or_default(), 12)
+                                )
+                            },
+                            14.,
+                            GREEN,
+                        ))
+                        .child(
+                            ui.primary("finish-guide", true)
+                                .child(if self.guide.is_practice() {
+                                    "返回工作区"
+                                } else {
+                                    "完成引导"
+                                })
+                                .on_click(cx.listener(|v, _, w, cx| v.dismiss(w, cx))),
+                        ),
+                )
+            })
             .when(r.renamed(index).is_none(), |d| {
                 d.child(ui.title(r.field_name(index), 15.).truncate())
             })

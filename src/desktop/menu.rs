@@ -10,6 +10,7 @@ actions!(
     [
         Quit,
         Close,
+        StartGuide,
         Preferences,
         ReadLeft,
         ReadRight,
@@ -64,7 +65,10 @@ pub(super) fn install(cx: &mut App) {
             MenuItem::action("最小化", Minimize),
             MenuItem::action("关闭窗口", Close),
         ]),
-        Menu::new("帮助").items([MenuItem::action("快捷键", Help)]),
+        Menu::new("帮助").items([
+            MenuItem::action("操作引导", StartGuide),
+            MenuItem::action("快捷键", Help),
+        ]),
     ]);
 }
 
@@ -75,7 +79,9 @@ pub(super) fn listen(root: Stateful<Div>, cx: &mut Context<Desk>) -> Stateful<Di
         }
     }))
     .on_action(cx.listener(|this, _: &Close, window, cx| {
-        if this.job.as_ref().is_some_and(|job| job.long_task()) {
+        if this.guide.is_practice() {
+            this.leave_guide(window, cx);
+        } else if this.job.as_ref().is_some_and(|job| job.long_task()) {
             this.may_close(window, cx);
         } else if this.dialog.is_some() {
             this.dismiss(window, cx);
@@ -91,6 +97,7 @@ pub(super) fn listen(root: Stateful<Div>, cx: &mut Context<Desk>) -> Stateful<Di
         }
     }))
     .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
+    .on_action(cx.listener(|this, _: &StartGuide, window, cx| this.start_guide(window, cx)))
     .on_action(cx.listener(|this, _: &ReadLeft, window, cx| this.read_settings(0, window, cx)))
     .on_action(cx.listener(|this, _: &ReadRight, window, cx| this.read_settings(1, window, cx)))
     .on_action(cx.listener(|this, _: &LoadRule, window, cx| this.choose_rule(window, cx)))

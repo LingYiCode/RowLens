@@ -102,6 +102,10 @@ pub const ROWS3: &[u8] = glyph!(
     r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M21 9H3"/><path d="M21 15H3"/>"#
 );
 
+pub const BOOK: &[u8] = glyph!(
+    r#"<path d="M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1Zm0 0v14"/>"#
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

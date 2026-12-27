@@ -6,7 +6,9 @@ use reconcile::{Input, Preview};
 use std::{collections::HashMap, path::PathBuf};
 
 use super::{
-    Desk, icons as i,
+    Desk,
+    guide::Step,
+    icons as i,
     key_model::{ColumnFilter, SAMPLES, SampleCheck, SampleKeys},
     lookup::Query,
     read_format::{card_format, preview_error},
@@ -184,6 +186,9 @@ fn mismatch(left: &Source, right: &Source) -> Option<String> {
 
 impl Desk {
     fn browse(&mut self, side: usize, multiple: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.guide.is_practice() {
+            return self.leave_guide(w, cx);
+        }
         if self.job.is_some() || self.native_dialog {
             return;
         }
@@ -221,6 +226,16 @@ impl Desk {
     }
 
     pub(super) fn place_files(&mut self, side: usize, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.guide.is_practice() {
+            self.notice(
+                i::CIRCLE_ALERT,
+                "练习只使用订单示例，请先返回原工作区",
+                None,
+                cx,
+            );
+            return;
+        }
+        self.discard_guide(cx);
         if self.job.is_some()
             || self.native_dialog
             || self.dialog.is_some()
@@ -310,7 +325,11 @@ impl Desk {
         let changed_scope = self.projection.is_some();
         self.reset_preview();
         if self.release_unused_sample() == 2 {
-            names = sample::KEYS.iter().map(|key| key.to_string()).collect();
+            if self.guide.step == Step::Sample {
+                self.guide.step = Step::Order;
+            } else {
+                names = sample::KEYS.iter().map(|key| key.to_string()).collect();
+            }
         }
         self.restore_keys(&names);
         if self.show_failed_source(cx) {
@@ -544,6 +563,17 @@ impl Desk {
         }
         self.reveal_column(index);
         self.order.toggle(index);
+        if matches!(self.guide.step, Step::Order | Step::Line | Step::Compare) {
+            match self.order.indices() {
+                [] => self.guide.step = Step::Order,
+                [0] => {
+                    self.guide.step = Step::Line;
+                    self.reveal_column(1);
+                }
+                [0, 1] => self.guide.step = Step::Compare,
+                _ => self.discard_guide(cx),
+            }
+        }
         self.scroll_order();
         self.update_checks();
         cx.notify();
@@ -713,6 +743,7 @@ impl Desk {
                         )
                         .child(
                             ui.primary("compare", ready)
+                                .map(|button| self.guide.mark(Step::Compare, button))
                                 .child("开始对账")
                                 .child(
                                     ui.icon(i::ARROW_RIGHT, 16.).text_color(ui.paint(if ready {
@@ -782,13 +813,18 @@ impl Desk {
                             .gap(px(3.))
                             .child(ui.title("试用订单示例", 14.))
                             .child(ui.text(
-                                "用两份订单练习组合键匹配，查看价格变动和重复记录。",
+                                if self.guide.showing() {
+                                    "用两列区分同一订单里的不同商品。"
+                                } else {
+                                    "用两份订单练习组合键匹配，查看价格变动和重复记录。"
+                                },
                                 13.,
                                 MUTED,
                             )),
                     )
                     .child(
                         ui.button("sample")
+                            .map(|button| self.guide.mark(Step::Sample, button))
                             .child("载入示例")
                             .child(ui.icon(i::ARROW_RIGHT, 15.))
                             .on_click(cx.listener(|view, _, _, cx| view.open_sample(false, cx))),
@@ -1157,6 +1193,10 @@ impl Desk {
         let selected = self.order.rank(ix).is_some();
         row()
             .id(("column", ix))
+            .when(ix < 2, |button| {
+                self.guide
+                    .mark(if ix == 0 { Step::Order } else { Step::Line }, button)
+            })
             .w_full()
             .h(px(if self.compact { 36. } else { 43. }))
             .cursor_pointer()
@@ -1226,7 +1266,9 @@ impl Desk {
                             )
                     })),
             )
-            .tooltip(ui.tip(self.header_tip(ix)))
+            .when(!self.guide.showing(), |row| {
+                row.tooltip(ui.tip(self.header_tip(ix)))
+            })
     }
 }
 

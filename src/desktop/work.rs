@@ -373,6 +373,9 @@ impl Desk {
                 self.ready(sources, auto, cx);
             }
             Ok(Output::Compared(comparison, rows)) => {
+                if self.guide.step == super::guide::Step::Compare {
+                    self.guide.step = super::guide::Step::Difference;
+                }
                 self.begin_transition();
                 self.field_query = super::lookup::Query::new(self.field_query.focus.clone());
                 self.review = Some(Review::new(comparison, rows, took));
@@ -400,6 +403,21 @@ impl Desk {
                     if follow.is_none() {
                         let accept_hits = r.kind == kind || r.hits.is_some();
                         r.set_page(rows, kind, offset, index);
+                        if self.guide.step == super::guide::Step::Price
+                            && kind != Some(Kind::Changed)
+                        {
+                            self.guide.step = super::guide::Step::Difference;
+                        }
+                        if self.guide.step == super::guide::Step::Difference
+                            && kind == Some(Kind::Changed)
+                            && !r.rows.is_empty()
+                        {
+                            r.select(0);
+                            self.guide.step = super::guide::Step::Price;
+                            r.fields
+                                .scroll
+                                .scroll_to_item(super::guide::PRICE, gpui::ScrollStrategy::Nearest);
+                        }
                         if accept_hits && hits.is_some() {
                             r.hits = hits;
                         }

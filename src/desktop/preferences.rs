@@ -1,4 +1,4 @@
-//! Only explicit display preferences persist. Data paths, table contents and
+//! Only display preferences and a guide acknowledgement persist. Data paths, table contents and
 //! reconciliation settings never enter the serialization format.
 use super::theme::Appearance;
 use anyhow::{Result, ensure};
@@ -21,6 +21,13 @@ pub(super) struct Display {
     pub appearance: Appearance,
     // None follows the platform, even after switching themes.
     pub reduce_motion: Option<bool>,
+    // A settings file that predates the guide belongs to a returning user.
+    #[serde(default = "existing_installation")]
+    pub guide_seen: bool,
+}
+
+fn existing_installation() -> bool {
+    true
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -171,6 +178,7 @@ mod tests {
         Display {
             appearance: Appearance::Dark,
             reduce_motion: None,
+            guide_seen: true,
         }
     }
 
@@ -197,7 +205,21 @@ mod tests {
     }
 
     #[test]
-    fn saves_only_the_two_display_options_and_skips_superseded_writes() {
+    fn guide_is_new_only_without_an_existing_preference_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        let fresh = Preferences::open(path.clone()).unwrap();
+        assert!(!fresh.values.get().guide_seen);
+        assert!(!path.exists());
+        fs::write(&path, br#"{"appearance":"dark","reduce_motion":null}"#).unwrap();
+        let legacy = Preferences::open(path.clone()).unwrap();
+        assert!(legacy.values.get().guide_seen);
+        assert_eq!(legacy.values.get().appearance, Appearance::Dark);
+        assert!(!fs::read_to_string(path).unwrap().contains("guide_seen"));
+    }
+
+    #[test]
+    fn saves_display_options_and_guide_flag_without_superseded_writes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("RowLens/preferences.json");
         let mut file = target(path.clone());
@@ -205,7 +227,7 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({"appearance":"dark", "reduce_motion": null})
+            serde_json::json!({"appearance":"dark", "reduce_motion": null, "guide_seen": true})
         );
         let prefs = Preferences::open(path.clone()).unwrap();
         prefs.update(|p| p.reduce_motion = Some(false));
@@ -216,7 +238,8 @@ mod tests {
             inspect(&path).unwrap().0,
             Some(Display {
                 appearance: Appearance::Light,
-                reduce_motion: Some(false)
+                reduce_motion: Some(false),
+                guide_seen: true,
             })
         );
         file.save(4, Display::default()).unwrap();
@@ -252,6 +275,7 @@ mod tests {
         let light = Display {
             appearance: Appearance::Light,
             reduce_motion: Some(true),
+            guide_seen: true,
         };
         assert!(stale.save(1, light).is_err());
         let original = path.metadata().unwrap().permissions();

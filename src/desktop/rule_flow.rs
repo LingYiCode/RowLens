@@ -195,6 +195,7 @@ impl Desk {
     }
 
     pub(super) fn load_rule(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.discard_guide(cx);
         if !self.accepts_rule() {
             return;
         }
@@ -210,6 +211,9 @@ impl Desk {
     }
 
     pub(super) fn choose_rule(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.guide.is_practice() {
+            return self.leave_guide(w, cx);
+        }
         if !self.accepts_rule()
             || self.dialog.is_some() && !matches!(self.dialog, Some(Dialog::Reading(_)))
         {

@@ -340,6 +340,9 @@ impl Desk {
             return;
         }
         self.review = None;
+        if self.guide.showing() {
+            self.guide.step = super::guide::Step::Compare;
+        }
         self.begin_transition();
         self.notice = None;
         self.focus.focus(w, cx);
@@ -512,6 +515,9 @@ impl Desk {
                 let active = kind == r.kind;
                 row()
                     .id(("filter", index))
+                    .when(kind == Some(Kind::Changed), |tab| {
+                        self.guide.mark(super::guide::Step::Difference, tab)
+                    })
                     .cursor_pointer()
                     .tab_index(0)
                     .focus_visible(|s| {
@@ -546,7 +552,9 @@ impl Desk {
                             .rounded(px(5.))
                             .px(px(6.)),
                     )
-                    .tooltip(ui.tip(format!("{label} {count}   ·   {}", index + 1)))
+                    .when(!self.guide.showing(), |tab| {
+                        tab.tooltip(ui.tip(format!("{label} {count}   ·   {}", index + 1)))
+                    })
                     .on_click(cx.listener(move |app, _, w, cx| {
                         app.focus.focus(w, cx);
                         app.filter(kind, cx);
@@ -739,7 +747,9 @@ impl Desk {
                     .child(row().w(px(76.)).child(badge(ui, d.kind)))
                     .child(r.summary_cell(ui, d, &summary, self.compact)),
             )
-            .tooltip(ui.tip(format!("{key}   ·   {summary}")))
+            .when(!self.guide.showing(), |row| {
+                row.tooltip(ui.tip(format!("{key}   ·   {summary}")))
+            })
             .on_click(cx.listener(move |view, _, w, cx| {
                 view.cancel_navigation();
                 if let Some(r) = &mut view.review
@@ -951,6 +961,9 @@ impl Desk {
             name(r.field_name(index))
         };
         ui.clickable(("field", index))
+            .when(index == super::guide::PRICE && r.position() == 0, |row| {
+                self.guide.mark(super::guide::Step::Price, row)
+            })
             .w_full()
             .gap(px(6.))
             .px(px(14.))

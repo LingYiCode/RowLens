@@ -331,7 +331,7 @@ def verify_binaries(binaries, snapshot_dir=None, cli_only=False):
             smoke = subprocess.run([desktop, "--smoke-test"],
                                    cwd=folder, stderr=subprocess.PIPE, timeout=90)
             for line in smoke.stderr.splitlines():
-                if smoke.returncode or line.startswith(b"Digit advances ("):
+                if smoke.returncode or line.startswith((b"Digit advances (", b"Interactive guide: ")):
                     print(line.decode("utf-8", errors="replace"), flush=True)
             smoke.check_returncode()
             print("Native window smoke test passed.")

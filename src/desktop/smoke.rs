@@ -4,6 +4,7 @@ use super::{
     Desk,
     column_model::Category,
     dialogs::Dialog,
+    guide::Step,
     lookup::Mode,
     theme::{Appearance, Theme},
 };
@@ -64,7 +65,9 @@ impl Desk {
         }
         if current >= 28 {
             let complete = complete.clone();
-            let ok = if current > 37 {
+            let ok = if current > 44 {
+                self.smoke_guide(current, w, cx)
+            } else if current > 37 {
                 self.smoke_rules(current, w, cx)
             } else if current > 32 {
                 self.smoke_reading(current, w, cx)
@@ -72,9 +75,12 @@ impl Desk {
                 self.smoke_scope(current, w, cx)
             };
             if !ok {
-                eprintln!("桌面对比范围、读取格式或规则自检未通过，步骤 {current}");
+                eprintln!("桌面对比范围、读取格式、规则或引导自检未通过，步骤 {current}");
                 cx.quit();
-            } else if current == 44 {
+            } else if current == 55 {
+                eprintln!(
+                    "Interactive guide: 6 visible targets, price comparison and replay verified"
+                );
                 complete.set(true);
                 cx.quit();
             }
@@ -505,6 +511,63 @@ impl Desk {
                 self.scope_key("enter", true, false, w, cx);
                 matches!(self.dialog, Some(Dialog::SaveRule(_)))
                     && self.rule_scope_focus.is_focused(w)
+            }
+            _ => false,
+        }
+    }
+
+    fn smoke_guide(&mut self, step: u8, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        // The flag is set during prepaint, so merely changing the guide
+        // state without a visible target does not pass this check.
+        const STEPS: [Step; 6] = [
+            Step::Sample,
+            Step::Order,
+            Step::Line,
+            Step::Compare,
+            Step::Difference,
+            Step::Price,
+        ];
+        match step {
+            45 => {
+                self.dismiss(w, cx);
+                self.reset(cx);
+                self.start_guide(w, cx);
+                true
+            }
+            46..=51 => {
+                let expected = STEPS[(step - 46) as usize];
+                self.guide.painted.get() == expected && self.guide_key("enter", false, w, cx)
+            }
+            52 => {
+                let ok = matches!(self.dialog, Some(Dialog::Field(_)))
+                    && self.guide.step == Step::Complete
+                    && self.review.as_ref().is_some_and(|r| {
+                        r.kind == Some(Kind::Changed)
+                            && r.rows.len() == 6
+                            && r.field_values(super::guide::PRICE)
+                                == [Some("168.00"), Some("158.00")]
+                    });
+                self.dismiss(w, cx);
+                ok && self.review.is_some() && !self.guide.showing()
+            }
+            53 => {
+                self.start_guide(w, cx);
+                self.guide.practice.is_some()
+            }
+            54 => {
+                let shown = self
+                    .guide
+                    .practice
+                    .as_ref()
+                    .is_some_and(|v| v.read(cx).guide.painted.get() == Step::Sample);
+                shown && !self.close_window(w, cx) && self.guide.practice.is_none()
+            }
+            55 => {
+                self.review
+                    .as_ref()
+                    .is_some_and(|r| r.kind == Some(Kind::Changed) && r.rows.len() == 6)
+                    && self.order.indices() == [0, 1]
+                    && self.focus.is_focused(w)
             }
             _ => false,
         }

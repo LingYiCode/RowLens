@@ -40,6 +40,11 @@ impl Desk {
             return;
         }
         self.notice = None;
+        if matches!(dialog, Dialog::Shortcuts)
+            && (self.from_keyboard || self.guide.previous_focus.is_none())
+        {
+            self.guide.previous_focus = w.focused(cx);
+        }
         self.dialog = Some(dialog);
         self.modal_focus.focus(w, cx);
         cx.notify();
@@ -50,6 +55,12 @@ impl Desk {
             return;
         }
         let dialog = self.dialog.take();
+        if matches!(dialog, Some(Dialog::Field(_)))
+            && self.guide.step == super::guide::Step::Complete
+        {
+            self.leave_guide(w, cx);
+            return;
+        }
         if let Some(Dialog::Preferences(previous)) = dialog {
             previous.focus(w, cx);
             let save = self.preferences.save(cx);
@@ -109,6 +120,9 @@ impl Desk {
                 Some(Dialog::Rule(_)) => self.confirm_rule(w, cx),
                 Some(Dialog::SaveRule(_)) => self.save_rule(w, cx),
                 Some(Dialog::Error(_) | Dialog::Exit(_)) => self.dismiss(w, cx),
+                Some(Dialog::Field(_)) if self.guide.step == super::guide::Step::Complete => {
+                    self.dismiss(w, cx)
+                }
                 _ => (),
             },
             _ => (),
@@ -247,6 +261,15 @@ impl Desk {
                     .px(px(21.))
                     .justify_between()
                     .child(ui.title(heading, 19.))
+                    .when(matches!(dialog, Dialog::Shortcuts), |bar| {
+                        bar.child(div().flex_1()).child(
+                            ui.ghost("start-guide")
+                                .mr(px(8.))
+                                .child(ui.icon(i::BOOK, 16.))
+                                .child("操作引导")
+                                .on_click(cx.listener(|desk, _, w, cx| desk.start_guide(w, cx))),
+                        )
+                    })
                     .when(
                         matches!(dialog,Dialog::Field(d) if d.scroll.max_offset().y>px(0.)),
                         |r| r.child(ui.text("上下滚动查看  ·  Page Up / Down", 12., MUTED)),
