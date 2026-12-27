@@ -186,6 +186,7 @@ struct Desk {
     notice_id: usize,
     from_keyboard: bool,
     native_dialog: bool,
+    finishing_exit: bool,
     compact: bool,
     transition: Option<Instant>,
     scroll_drag: Option<scroll::ScrollDrag>,
@@ -193,6 +194,12 @@ struct Desk {
 
 impl Desk {
     fn new(preferences: Rc<Preferences>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let owner = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            owner
+                .update(cx, |desk, cx| desk.may_close(window, cx))
+                .unwrap_or(true)
+        });
         cx.observe_window_appearance(window, |view, w, cx| {
             let theme = view
                 .preferences
@@ -286,6 +293,7 @@ impl Desk {
             notice_id: 0,
             from_keyboard: false,
             native_dialog: false,
+            finishing_exit: false,
             compact: false,
             transition: None,
             scroll_drag: None,
@@ -579,6 +587,16 @@ impl Desk {
 
 impl Render for Desk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.finishing_exit {
+            return col()
+                .id("finishing-exit")
+                .size_full()
+                .bg(self.theme.paint(CANVAS))
+                .font(self.font.clone())
+                .items_center()
+                .justify_center()
+                .child(self.theme.text("正在清理临时文件…", 14., TEXT));
+        }
         self.settings.reduce_motion = self.smoke.is_some()
             || self
                 .preferences

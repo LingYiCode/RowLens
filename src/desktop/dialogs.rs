@@ -13,6 +13,7 @@ use super::{
 
 pub(super) enum Dialog {
     Error(String),
+    Exit(TaskType),
     Preferences(gpui::FocusHandle),
     Shortcuts,
     Reading(ReadFormat),
@@ -107,7 +108,7 @@ impl Desk {
             "enter" if cmd || self.modal_focus.is_focused(w) => match &self.dialog {
                 Some(Dialog::Rule(_)) => self.confirm_rule(w, cx),
                 Some(Dialog::SaveRule(_)) => self.save_rule(w, cx),
-                Some(Dialog::Error(_)) => self.dismiss(w, cx),
+                Some(Dialog::Error(_) | Dialog::Exit(_)) => self.dismiss(w, cx),
                 _ => (),
             },
             _ => (),
@@ -201,6 +202,7 @@ impl Desk {
         let (heading, content) = match dialog {
             Dialog::Shortcuts => ("快捷键", self.shortcuts()),
             Dialog::Preferences(_) => ("偏好设置", self.preferences(cx)),
+            Dialog::Exit(mode) => self.exit_options(*mode, cx),
             Dialog::Error(message) => (
                 "操作未完成",
                 col()
@@ -294,6 +296,51 @@ impl Desk {
                     .occlude()
                     .child(self.animate(panel, "modal-entry", 150)),
             )
+    }
+
+    fn exit_options(&self, mode: TaskType, cx: &mut Context<Self>) -> (&'static str, Div) {
+        let ui = self.theme;
+        let (heading, stop, keep, note) = match mode {
+            TaskType::Export { .. } => (
+                "导出仍在进行",
+                "取消导出并退出",
+                "继续导出",
+                "退出会取消本次导出，并清理未完成的文件。已保存的文件会保留。",
+            ),
+            TaskType::SaveRule => (
+                "规则仍在保存",
+                "取消保存并退出",
+                "继续保存",
+                "退出会取消这次保存。已保存的规则文件会保留。",
+            ),
+            _ => (
+                "对账仍在进行",
+                "取消对账并退出",
+                "继续对账",
+                "退出会丢失本次进度。行鉴将清理临时文件，保留两份原始表格。",
+            ),
+        };
+        (
+            heading,
+            col().gap(px(22.)).child(ui.text(note, 14., TEXT)).child(
+                row()
+                    .justify_end()
+                    .gap(px(10.))
+                    .child(
+                        ui.button("confirm-exit")
+                            .h(px(38.))
+                            .text_color(ui.paint(RED))
+                            .child(stop)
+                            .on_click(cx.listener(|app, _, _, cx| app.confirm_exit(cx))),
+                    )
+                    .child(
+                        ui.primary("continue-job", true)
+                            .child(keep)
+                            .child(ui.keycap("Esc"))
+                            .on_click(cx.listener(|app, _, window, cx| app.dismiss(window, cx))),
+                    ),
+            ),
+        )
     }
 
     fn shortcuts(&self) -> Div {

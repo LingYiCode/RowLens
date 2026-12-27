@@ -29,7 +29,6 @@ pub(super) fn install(cx: &mut App) {
         KeyBinding::new(if mac { "cmd-w" } else { "ctrl-w" }, Close, None),
         KeyBinding::new(if mac { "cmd-q" } else { "ctrl-q" }, Quit, None),
     ]);
-    cx.on_action(|_: &Quit, cx| cx.quit());
     if !mac {
         return;
     }
@@ -70,8 +69,15 @@ pub(super) fn install(cx: &mut App) {
 }
 
 pub(super) fn listen(root: Stateful<Div>, cx: &mut Context<Desk>) -> Stateful<Div> {
-    root.on_action(cx.listener(|this, _: &Close, window, cx| {
-        if this.dialog.is_some() {
+    root.on_action(cx.listener(|this, _: &Quit, window, cx| {
+        if this.may_close(window, cx) {
+            cx.quit();
+        }
+    }))
+    .on_action(cx.listener(|this, _: &Close, window, cx| {
+        if this.job.as_ref().is_some_and(|job| job.long_task()) {
+            this.may_close(window, cx);
+        } else if this.dialog.is_some() {
             this.dismiss(window, cx);
         } else if this.scope_editor.is_some() {
             this.scope_back(window, cx);
@@ -80,7 +86,7 @@ pub(super) fn listen(root: Stateful<Div>, cx: &mut Context<Desk>) -> Stateful<Di
             this.close_fields(window, cx);
         } else if this.lookup_mode().is_some() && !this.native_dialog {
             this.close_lookup(window, cx);
-        } else if !this.native_dialog {
+        } else if this.may_close(window, cx) {
             window.remove_window();
         }
     }))

@@ -1,6 +1,6 @@
 //! No table I/O on GPUI's event thread. Keep only the newest progress event.
-use super::{Desk, icons as i, review::Review, setup::Source};
-use gpui::Context;
+use super::{Desk, dialogs::Dialog, icons as i, review::Review, setup::Source};
+use gpui::{Context, Window};
 use reconcile::{Comparison, Difference, Kind, Options, Progress};
 use std::{
     ops::Range,
@@ -126,6 +126,7 @@ pub(super) struct Job {
     since: Instant,
     handle: Option<JoinHandle<anyhow::Result<Output>>>,
     stop: Arc<AtomicBool>,
+    exit_after_cleanup: bool,
     latest: Arc<Mutex<Option<Progress>>>,
 }
 
@@ -147,6 +148,12 @@ impl Job {
             self.mode,
             TaskType::Compare | TaskType::Export { .. } | TaskType::SaveRule
         )
+    }
+
+    /// A read has no work to lose. Only ask when a comparison or write
+    /// would be interrupted for the first time.
+    fn confirm_before_exit(&self) -> bool {
+        self.long_task() && !self.stopping()
     }
 
     // A local comparison often finishes within one or two frames.
@@ -200,6 +207,7 @@ impl Desk {
                     since: Instant::now(),
                     handle: Some(handle),
                     stop,
+                    exit_after_cleanup: false,
                     latest,
                 });
                 cx.notify();
@@ -228,6 +236,59 @@ impl Desk {
         }
     }
 
+    /// Native close, window close and application quit share this guard.
+    /// Let the worker unwind in the background, including after a second
+    /// close request while it is deleting temporary files.
+    pub(super) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.native_dialog || self.finishing_exit {
+            return false;
+        }
+        let Some(job) = self.job.as_mut() else {
+            if self.review.is_some() || self.sample.is_some() {
+                self.finish_exit(None, cx);
+                return false;
+            }
+            return true;
+        };
+        if !job.confirm_before_exit() {
+            job.exit_after_cleanup = true;
+            self.cancel(cx);
+        } else if !matches!(self.dialog, Some(Dialog::Exit(_))) {
+            self.dialog = Some(Dialog::Exit(job.mode));
+            self.modal_focus.focus(window, cx);
+            cx.notify();
+        }
+        false
+    }
+
+    // Dropping the last comparison removes its on-disk workspace. Keep
+    // the window responsive even when it lives on a slow network share.
+    fn finish_exit(&mut self, pending: Option<anyhow::Result<Output>>, cx: &mut Context<Self>) {
+        self.finishing_exit = true;
+        let review = self.review.take().map(|r| (r.comparison, r.rows));
+        let sample = self.sample.take();
+        let cleanup = cx.background_executor().spawn(async move {
+            drop((pending, review, sample));
+        });
+        cx.spawn(async move |_, cx| {
+            cleanup.await;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn confirm_exit(&mut self, cx: &mut Context<Self>) {
+        if let Some(Dialog::Exit(mode)) = self.dialog
+            && let Some(job) = &mut self.job
+            && job.mode == mode
+        {
+            self.dialog = None;
+            job.exit_after_cleanup = true;
+            self.cancel(cx);
+        }
+    }
+
     fn poll_job(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(mut job) = self.job.take() else {
             return false;
@@ -253,6 +314,15 @@ impl Desk {
             });
         let stopped = job.stop.load(Ordering::Relaxed);
         let took = job.since.elapsed();
+        if job.exit_after_cleanup {
+            self.finish_exit(Some(result), cx);
+            return false;
+        }
+        // Completion won the race with the prompt. Display the result and
+        // invalidate its buttons before they can act on another job.
+        if matches!(self.dialog, Some(Dialog::Exit(_))) {
+            self.dialog = None;
+        }
         if stopped && matches!(job.mode, TaskType::Fetch | TaskType::Search) {
             // Even a completed read can arrive after a newer query, category,
             // row click or jump. Discard the entire result, including errors.
@@ -516,6 +586,37 @@ fn page_containing<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_uninterrupted_comparisons_and_writes_need_confirmation() {
+        let mut job = Job {
+            mode: TaskType::Compare,
+            since: Instant::now(),
+            handle: None,
+            stop: Arc::default(),
+            exit_after_cleanup: false,
+            latest: Arc::default(),
+        };
+        for mode in [
+            TaskType::Compare,
+            TaskType::SaveRule,
+            TaskType::Export {
+                html: false,
+                all: true,
+            },
+        ] {
+            job.mode = mode;
+            job.stop.store(false, Ordering::Relaxed);
+            assert!(job.confirm_before_exit());
+            job.stop.store(true, Ordering::Relaxed);
+            assert!(!job.confirm_before_exit());
+        }
+        job.stop.store(false, Ordering::Relaxed);
+        for mode in [TaskType::Preview, TaskType::Fetch, TaskType::Search] {
+            job.mode = mode;
+            assert!(!job.confirm_before_exit());
+        }
+    }
 
     #[test]
     fn queued_hits_wrap_inside_the_matching_range_without_overflow() {
