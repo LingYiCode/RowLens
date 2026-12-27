@@ -38,6 +38,123 @@ fn report_data(path: &Path) -> Value {
 }
 
 #[test]
+fn inspect_uses_source_order_and_html_marks_only_missing_projected_cells() {
+    let folder = tempdir().unwrap();
+    let p = folder.path();
+    fs::write(p.join("a"), "id,x,y,z,w,内部\nA,\nB,,2,3,4,left-secret\n").unwrap();
+    fs::write(
+        p.join("b"),
+        "w,key,y,旧版,z,x\n,A,X,right-secret\nW,B,Y,right-secret,Z,,\"多\n行\",\n",
+    )
+    .unwrap();
+    // Inspect is a raw sample. Neither missing fields nor unnamed extras
+    // should be padded away before any mapping rules have been supplied.
+    let sample = stdout(cli(p, &["inspect", "b"]), 0);
+    assert_eq!(
+        sample["rows"],
+        json!([
+            {"record":2,"values":["","A","X","right-secret"]},
+            {"record":3,"values":["W","B","Y","right-secret","Z","","多\n行",""]},
+        ])
+    );
+    let result = stdout(
+        cli(
+            p,
+            &[
+                "compare",
+                "a",
+                "b",
+                "-k",
+                "id",
+                "--map",
+                "id",
+                "key",
+                "--ignore-left",
+                "内部",
+                "--ignore-right",
+                "旧版",
+                "--json",
+                "--html",
+                "report.html",
+                "--csv",
+                "out.csv",
+            ],
+        ),
+        0,
+    );
+    assert_eq!(result["conflicts"], 4);
+    assert!(result.get("rows").is_none());
+    let report = report_data(&p.join("report.html"));
+    assert_eq!(report["version"], 1);
+    assert_eq!(report["truncated"], false);
+    let rows = &report["rows"];
+    assert_eq!(
+        rows[0]["left"],
+        json!({"record":2,"values":["A","","","",""],"missing":[2,3,4]})
+    );
+    assert_eq!(
+        rows[1]["right"],
+        json!({"record":2,"values":["A","","X","",""],"missing":[1,3]})
+    );
+    assert!(rows[0]["right"].is_null() && rows[1]["left"].is_null());
+    assert_eq!(
+        rows[2]["left"],
+        json!({"record":3,"values":["B","","2","3","4"]})
+    );
+    assert_eq!(
+        rows[3]["right"],
+        json!({"record":3,"values":["B","","Y","Z","W","多\n行",""]})
+    );
+    assert!(!report.to_string().contains("secret"));
+    let csv = fs::read_to_string(p.join("out.csv")).unwrap();
+    assert!(!csv.contains("secret"));
+    assert!(!csv.contains("缺少字段"));
+}
+
+#[test]
+fn wide_missing_arrays_cannot_publish_a_partial_record_at_the_html_byte_limit() {
+    let folder = tempdir().unwrap();
+    let p = folder.path();
+    // The header is legal CSV. Its escaped representation leaves room for
+    // both placeholder arrays but only one complete list of missing indices.
+    let mut header = String::from("id,");
+    for i in 1..16_383 {
+        header.push_str(&format!("f{i},"));
+    }
+    header.push_str(&"<".repeat(2_735_000));
+    header.push('\n');
+    fs::write(p.join("a"), &header).unwrap();
+    header.push_str("A\nB\n");
+    fs::write(p.join("b"), header).unwrap();
+    let result = stdout(
+        cli(
+            p,
+            &[
+                "compare",
+                "a",
+                "b",
+                "-k",
+                "id",
+                "--json",
+                "--html",
+                "report.html",
+            ],
+        ),
+        0,
+    );
+    assert_eq!(result["conflicts"], 2);
+    let report = report_data(&p.join("report.html"));
+    assert_eq!(report["truncated"], true);
+    assert_eq!(report["total"], 2);
+    let rows = report["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    let right = &rows[0]["right"];
+    assert_eq!(right["values"][0], "A");
+    assert_eq!(right["values"].as_array().unwrap().len(), 16_384);
+    assert_eq!(right["missing"], json!((1..16_384).collect::<Vec<_>>()));
+}
+
+#[test]
 fn progress_is_opt_in_and_preserves_stdout_status_and_exports() {
     let base = tempdir().unwrap();
     let logged = tempdir().unwrap();

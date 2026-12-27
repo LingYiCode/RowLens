@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use reconcile::{Comparison, Kind, Phase, Progress};
+use reconcile::{Comparison, Difference, InputSide, Kind, Phase, Progress, RecordWidths, Row};
 use serde::Serialize;
 use tempfile::NamedTempFile;
 
@@ -64,6 +64,52 @@ struct Header<'a> {
     column_scope: Option<&'a reconcile::ColumnScope>,
     summary: reconcile::Summary,
     total: u64,
+}
+
+#[derive(Serialize)]
+struct ReviewSource<'a> {
+    #[serde(flatten)]
+    source: &'a Row,
+    /// Sorted projected indices. Existing readers still get their original
+    /// values array, including the empty placeholder at each missing field.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    missing: Vec<usize>,
+}
+
+#[derive(Serialize)]
+struct ReviewRecord<'a> {
+    kind: Kind,
+    left: Option<ReviewSource<'a>>,
+    right: Option<ReviewSource<'a>>,
+    changed: &'a [usize],
+    issue: &'a str,
+}
+
+fn write_record(
+    buffer: &mut RecordBuffer,
+    comparison: &Comparison,
+    diff: &Difference,
+    widths: RecordWidths,
+) -> serde_json::Result<()> {
+    // A short input record is always a conflict. All other cases can use
+    // the existing serializer directly, with no per-column allocations.
+    if diff.kind != Kind::Conflict {
+        return serde_json::to_writer(buffer, diff);
+    }
+    let source = |row, side| ReviewSource {
+        source: row,
+        missing: comparison.missing_columns(widths, side).collect(),
+    };
+    serde_json::to_writer(
+        buffer,
+        &ReviewRecord {
+            kind: diff.kind,
+            left: diff.left.as_ref().map(|row| source(row, InputSide::Left)),
+            right: diff.right.as_ref().map(|row| source(row, InputSide::Right)),
+            changed: &diff.changed,
+            issue: &diff.issue,
+        },
+    )
 }
 
 fn header_buffer(comparison: &Comparison, scope: Option<Kind>) -> Result<RecordBuffer> {
@@ -144,15 +190,15 @@ pub fn export_html(
         let mut offset = 0;
         'pages: while offset < limit {
             check(cancel)?;
-            let page = comparison.page(scope, offset, (limit - offset).min(128) as usize)?;
+            let page = comparison.review_page(scope, offset, (limit - offset).min(128) as usize)?;
             ensure!(!page.is_empty(), "未能读取完整的差异列表");
-            for diff in page {
+            for (diff, widths) in page.iter() {
                 check(cancel)?;
                 buf.data.clear();
                 if offset != 0 && buf.push(b",").is_err() {
                     break 'pages;
                 }
-                if let Err(err) = serde_json::to_writer(&mut buf, &diff) {
+                if let Err(err) = write_record(&mut buf, comparison, diff, widths) {
                     if err.is_io() && offset > 0 {
                         break 'pages;
                     }
