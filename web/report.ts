@@ -1,7 +1,7 @@
 import {
   type ColumnScope, type ColumnView, type Difference, type Kind, type Report, type Scope, type SourceRow,
-  FIELD_PAGE_SIZE, PAGE_SIZE, cell, clip, columnLabel, createFilter,
-  fieldPage, firstDifference, keyPositions, keyText, kinds, labels, pageRange, parseReport, renamedField, scopePage,
+  type CellState, FIELD_PAGE_SIZE, PAGE_SIZE, cellLabels, clip, columnLabel, createFilter, displayCell,
+  fieldPage, fieldValue, firstDifference, keyParts, keyPositions, kinds, labels, pageRange, parseReport, renamedField, scopePage,
 } from "./model.ts";
 
 const paths = {
@@ -113,6 +113,33 @@ function appearanceControl() {
   };
 }
 
+// A state is not a string from the input. Give it a separate visual and
+// accessible identity, including when a real value says "空值" or "缺少字段".
+function stateLabel(state: CellState) {
+  const label = el("span", "field-state " + state, cellLabels[state]);
+  label.title = state === "absent" ? "无对应记录" :
+    state === "missing" ? "这条来源记录中没有此字段" : "字段存在，内容为空";
+  label.setAttribute("role", "note");
+  label.setAttribute("aria-label", label.title);
+  return label;
+}
+
+function keyLabel(row: Difference, keys: number[]) {
+  const { visible, more } = keyParts(row, keys);
+  const key = document.createDocumentFragment();
+  visible.forEach(({ text, state }, i) => {
+    if (i) key.append(" / ");
+    key.append(state ? stateLabel(state) : text);
+  });
+  if (more) key.append(" / 另 " + more + " 项");
+  return key;
+}
+
+function previewValue(row: SourceRow | null, index: number) {
+  const { state, text } = displayCell(row, index);
+  return state ? stateLabel(state) : clip(text);
+}
+
 function summaryText(row: Difference, report: Report, nonKey: number): HTMLElement {
   const summary = el("span", "preview");
   if (row.kind === "Conflict") {
@@ -122,17 +149,15 @@ function summaryText(row: Difference, report: Report, nonKey: number): HTMLEleme
   } else if (row.kind === "Changed") {
     summary.classList.add("comparison");
     const first = row.changed[0]!;
-    summary.append(
-      el("span", "name", clip(columnLabel(report, first), 36)),
-      el("span", "old", clip(cell(row.left, first))),
-      icon("arrow"),
-      el("span", "new", clip(cell(row.right, first))),
-    );
+    const before = el("span", "old"), after = el("span", "new");
+    before.append(previewValue(row.left, first));
+    after.append(previewValue(row.right, first));
+    summary.append(el("span", "name", clip(columnLabel(report, first), 36)), before, icon("arrow"), after);
     if (row.changed.length > 1) summary.append(el("small", "", "另 " + (row.changed.length - 1) + " 列"));
   } else {
     const record = row.left ?? row.right;
-    summary.textContent = nonKey >= 0 ? clip(cell(record, nonKey)) :
-      (row.left ? "仅原表" : "仅新表") + " #" + record?.record;
+    summary.append(nonKey >= 0 ? previewValue(record, nonKey) :
+      (row.left ? "仅原表" : "仅新表") + " #" + record?.record);
   }
   return summary;
 }
@@ -170,9 +195,9 @@ function appendText(container: HTMLElement, raw: string, label: string, hint?: H
 
 function renderValue(row: SourceRow | null, index: number) {
   const td = el("td");
-  const raw = row?.values[index];
-  if (raw) appendText(td, raw, "字段原文");
-  else td.append(el("span", "absent", cell(row, index)));
+  const { state, text } = displayCell(row, index);
+  if (state) td.append(stateLabel(state));
+  else appendText(td, text, "字段原文");
   return td;
 }
 
@@ -413,7 +438,7 @@ function start(report: Report) {
       const value = el("div", "source-value");
       const raw = side ? b : a;
       if (raw) appendText(value, raw, source + "原文", hint);
-      else value.append(el("span", "absent", "空值"));
+      else value.append(stateLabel("empty"));
       values.append(heading, value);
     });
     const close = () => {
@@ -454,8 +479,8 @@ function start(report: Report) {
         key.append(icon("key"), el("span", "sr-only", "主键 "));
         name.append(key);
       }
-      const a = row.left?.values[i];
-      const b = row.right?.values[i];
+      const a = fieldValue(row.left, i);
+      const b = fieldValue(row.right, i);
       if (changed.has(i) && a !== undefined && b !== undefined) {
         const open = el("button", "compare");
         const short = label.length <= 48;
@@ -466,6 +491,10 @@ function start(report: Report) {
         open.setAttribute("aria-haspopup", "dialog");
         open.onclick = () => compareField(i, a, b, open);
         name.append(open);
+      } else if (i >= report.headers.length) {
+        const extra = el("span", "field-state extra", label);
+        extra.title = "超出来源表头的字段，按出现顺序编号";
+        name.append(extra);
       } else appendText(name, label, "字段名原文");
       appendAlias(name, renamedField(report, i));
       tr.append(name, renderValue(row.left, i), renderValue(row.right, i));
@@ -530,11 +559,11 @@ function start(report: Report) {
     anchor = row;
 
     get("#kind").replaceChildren(badge(row.kind));
-    text("#key-value", keyText(row, keys));
+    get("#key-value").replaceChildren(keyLabel(row, keys));
     get("#issue").hidden = !row.issue;
     text("#issue", clip(row.issue, 1024));
-    text("#from", row.left ? `#${num(row.left.record)}` : "—");
-    text("#to", row.right ? `#${num(row.right.record)}` : "—");
+    text("#from", row.left ? `#${num(row.left.record)}` : "无对应记录");
+    text("#to", row.right ? `#${num(row.right.record)}` : "无对应记录");
     get("#changes-filter").hidden = row.kind !== "Changed";
     renderFields();
   }
@@ -567,7 +596,9 @@ function start(report: Report) {
       const row = matches[i]!;
       const line = el("button", "data-row list-grid");
       line.dataset.index = String(i);
-      line.append(badge(row.kind), el("bdi", "id", keyText(row, keys)), summaryText(row, report, nonKey));
+      const key = el("bdi", "id");
+      key.append(keyLabel(row, keys));
+      line.append(badge(row.kind), key, summaryText(row, report, nonKey));
       line.onclick = () => {
         selected = i;
         updateSelection(false);

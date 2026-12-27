@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
-import { sample, scoped } from "./fixture.mjs";
+import { irregular, sample, scoped } from "./fixture.mjs";
 
 const template = await readFile(new URL("../../assets/report/index.html", import.meta.url), "utf8");
 const folder = await mkdtemp(join(tmpdir(), "rowlens-web-"));
@@ -675,6 +675,40 @@ try {
   assert.ok(await locate("#changes-filter .icon:last-child").isVisible());
   await query.fill("");
   await snapshot("changes-forced");
+
+  // Explicit gaps and real empty fields must remain distinct even if the
+  // other record literally contains their labels.
+  await open(irregular(), "short-records");
+  const missing = locate('#fields tr[data-column="5"] td:last-child');
+  const empty = locate('#fields tr[data-column="4"] td:last-child');
+  assert.equal(await locate("#from").textContent(), "无对应记录");
+  assert.equal(await locate("#key-value .missing").textContent(), "缺少字段");
+  assert.equal(await missing.locator(".missing").textContent(), "缺少字段");
+  assert.equal(await empty.locator(".empty").textContent(), "空值");
+  assert.equal(await missing.locator("button, textarea, .value").count(), 0);
+  assert.equal(await missing.locator(".field-state").evaluate(node => getComputedStyle(node).userSelect), "none");
+  await snapshot("short-forced");
+  await page.emulateMedia({ forcedColors: "none", colorScheme: "light" });
+  await page.setViewportSize({ width: 1240, height: 760 });
+  await snapshot("short-records");
+  await click("#field-open");
+  await locate("#field-query").fill("结算");
+  assert.equal(await locate("#fields tr").count(), 1);
+  assert.equal(await missing.locator(".missing").textContent(), "缺少字段");
+  await click("#field-clear");
+  await query.fill("空值 缺少字段");
+  assert.equal(await locate(".data-row").count(), 1);
+  assert.equal(await locate("#key-value .field-state").count(), 0);
+  assert.equal(await locate('#fields tr[data-column="2"] td .value').textContent(), "空值");
+  assert.equal(await locate("#fields .extra").textContent(), "额外字段 1");
+  assert.equal(await locate('#fields tr[data-column="7"] .empty').textContent(), "空值");
+  await snapshot("short-literals");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 320, height: 680 });
+  await open(irregular(), "short-narrow");
+  await locate(".data-row").first().click();
+  assert.ok(await missing.isVisible());
+  await snapshot("short-narrow");
   assert.deepEqual(errors, []);
   console.log("Offline report passed browser checks with 0–5,000 rows and up to 16,384 columns at 320–1,440 px.");
 } finally {

@@ -54,3 +54,22 @@ export function scoped(count = 1, width = 48) {
   };
   return report;
 }
+
+// The first tuple was short before its named columns were reordered. The
+// second contains literal labels as data, plus an empty unnamed field.
+export function irregular() {
+  const report = scoped(0, 7);
+  report.total = 2;
+  report.summary = { left_rows: 1, right_rows: 1, added: 0, removed: 0, changed: 0, conflicts: 2, unchanged: 0 };
+  report.rows = [
+    {
+      kind: "Conflict", changed: [], issue: "字段数异常，预期 9 列，实际 6 列、主键为空", left: null,
+      right: { record: 2, values: ["", "01", "手冲壶", "", "", "", "已发货"], missing: [0, 3, 5] },
+    },
+    {
+      kind: "Conflict", changed: [], issue: "字段数异常，预期 9 列，实际 10 列", right: null,
+      left: { record: 2, values: ["缺少字段", "02", "空值", " ", "2", "58.00", "已付款", ""] },
+    },
+  ];
+  return report;
+}

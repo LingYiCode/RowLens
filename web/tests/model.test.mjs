@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  cell, clip, columnLabel, createFilter, fieldPage, firstDifference, keyPositions, keyText,
+  cell, clip, columnLabel, createFilter, displayCell, fieldPage, fieldValue, firstDifference, keyParts, keyPositions, keyText,
   pageRange, parseReport, scopePage,
 } from "../model.ts";
-import { sample, scoped } from "./fixture.mjs";
+import { irregular, sample, scoped } from "./fixture.mjs";
 import differences from "../../tests/fixtures/field_differences.json" with { type: "json" };
 
 test("reads versioned exports and rejects unknown data versions", () => {
@@ -115,6 +115,53 @@ test("displays extra and absent fields without treating them as empty strings", 
   assert.equal(columnLabel(report, 7), "额外字段 1");
   assert.deepEqual(fieldPage(report, report.rows[3], true).indexes, [0, 1, 2, 3, 4, 5, 6, 7]);
   assert.deepEqual(fieldPage(report, report.rows[0], true).indexes, [4, 5, 6]);
+});
+
+test("keeps projected gaps out of raw text, key values and record searches", () => {
+  const report = parseReport(JSON.stringify(irregular()));
+  const [short, extra] = report.rows;
+  const source = short.right;
+  assert.equal(fieldValue(source, 5), undefined);
+  assert.equal(fieldValue(source, 4), "");
+  assert.equal(fieldValue(extra.left, 3), " ");
+  assert.equal(fieldValue(extra.left, 7), "");
+  assert.deepEqual(displayCell(source, 5), { state: "missing", text: "缺少字段" });
+  assert.deepEqual(displayCell(source, 4), { state: "empty", text: "空值" });
+  assert.deepEqual(displayCell(extra.left, 0), { state: null, text: "缺少字段" });
+  assert.deepEqual(displayCell(extra.left, 2), { state: null, text: "空值" });
+  const indexes = keyPositions(report);
+  assert.equal(keyParts(short, indexes).visible[1].state, "missing");
+  assert.equal(keyParts(extra, indexes).visible[1].state, null);
+  assert.deepEqual(fieldPage(report, short, false, 0, "结算").indexes, [5]);
+  for (const term of ["空值", "缺少字段"]) {
+    assert.deepEqual(createFilter(report)(null, term).matches, [extra]);
+  }
+  // Reports without explicit metadata must not infer missing columns from
+  // issue wording or from a placeholder that might be a genuine empty cell.
+  delete source.missing;
+  assert.equal(displayCell(source, 5).state, "empty");
+});
+
+test("rejects invalid presence metadata before it can hide real text", () => {
+  for (const bad of [null, true, {}, [], "0", [null], [0.5], [-1], ["0"], [0, 0], [5, 3], [1], [7]]) {
+    const report = irregular();
+    report.rows[0].right.missing = bad;
+    assert.throws(() => parseReport(JSON.stringify(report)));
+  }
+  const report = irregular();
+  report.rows[0].kind = "Added";
+  assert.throws(() => parseReport(JSON.stringify(report)));
+  report.rows[0].kind = "Conflict";
+  report.rows[0].right.values.push("");
+  assert.throws(() => parseReport(JSON.stringify(report)));
+});
+
+test("looks up sparse missing positions even at the maximum original width", () => {
+  const source = { values: Array(16384).fill(""), missing: [] };
+  for (let i = 0; i < source.values.length; i += 2) source.missing.push(i);
+  for (let i = 0; i < source.values.length; i++) {
+    assert.equal(fieldValue(source, i), i % 2 ? "" : undefined);
+  }
 });
 
 test("pages extremely wide records and sparse changes independently", () => {

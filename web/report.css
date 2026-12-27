@@ -256,7 +256,17 @@ th:last-child, td:last-child { padding-right: var(--gap); }
 .modified td:nth-child(2) { box-shadow: inset 2px 0 var(--purple); color: var(--old-ink); background: var(--old-fill); }
 .modified td:last-child { box-shadow: inset 2px 0 var(--jade); color: var(--new-ink); background: var(--new-fill); }
 .value { white-space: pre-wrap; white-space: break-spaces; }
-.absent, .whitespace { color: var(--muted); font-size: 12px; font-weight: 400; }
+.field-state, .absent, .whitespace { color: var(--muted); font-size: 12px; font-weight: 400; }
+.field-state {
+  display: inline-block; vertical-align: baseline; line-height: 1.35;
+  -webkit-user-select: none; user-select: none;
+}
+.field-state:not(.absent) {
+  padding: 1px 5px; border: 1px solid var(--control); border-radius: 5px;
+}
+.field-state.missing, .field-state.extra {
+  color: var(--amber); background: var(--sand); border-color: currentColor; border-style: dashed;
+}
 .key-symbol svg { width: 13px; margin-right: 5px; }
 .alias { margin-top: 5px; color: var(--jade); font-size: 13px; font-weight: 500; }
 .alias .icon { width: 14px; margin-right: 3px; }

@@ -10,6 +10,9 @@ export const labels = {
 export interface SourceRow {
   record: number;
   values: string[];
+  // Short records use empty strings as placeholders for compatibility.
+  // Indices identify retained columns after reordering, never unnamed extras.
+  missing?: number[];
 }
 export interface Difference {
   kind: Kind;
@@ -69,6 +72,19 @@ function validScope({ headers, keys }: Report, scope: ColumnScope) {
     scope.ignored_right.every(name => insert(right, name));
 }
 
+function validSource(row: SourceRow | null, kind: Kind, width: number) {
+  if (row === null) return true;
+  if (!Array.isArray(row?.values)) return false;
+  const gaps = row.missing;
+  if (gaps === undefined) return true;
+  // Never let inconsistent metadata suppress actual text or turn a regular
+  // change into a missing field. Older reports can omit the array entirely.
+  return kind === "Conflict" && Array.isArray(gaps) && gaps.length > 0 &&
+    gaps.length <= width && row.values.length === width &&
+    gaps.every((i, p) => Number.isInteger(i) && i >= 0 && i < width &&
+      (p === 0 || i > gaps[p - 1]!) && row.values[i] === "");
+}
+
 export function parseReport(json: string): Report {
   const result = JSON.parse(json) as Report;
   if (result?.version !== 1 || !Array.isArray(result.rows) ||
@@ -76,6 +92,10 @@ export function parseReport(json: string): Report {
       !result.summary || (result.scope !== null && !kinds.includes(result.scope)) ||
       (result.column_scope !== undefined && !validScope(result, result.column_scope))) {
     throw new Error("报告版本不兼容，请使用新版行鉴重新导出。");
+  }
+  if (!result.rows.every(row => row && validSource(row.left, row.kind, result.headers.length) &&
+      validSource(row.right, row.kind, result.headers.length))) {
+    throw new Error("报告的字段数据或缺失标记无效，请重新导出。");
   }
   return result;
 }
@@ -134,18 +154,50 @@ export function keyPositions(report: Report): number[] {
   return report.keys.map(name => columnByName.get(name) ?? -1);
 }
 
-// Keep empty cells, missing fields in malformed input and absent rows distinct.
+// Only an empty placeholder can be missing. Use the existing sorted list
+// directly, even when a 16,384-column record contains just one field.
+export function fieldValue(row: SourceRow | null, index: number): string | undefined {
+  const value = row?.values[index];
+  const gaps = row?.missing;
+  if (value !== "" || !gaps) return value;
+  let low = 0, high = gaps.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (gaps[middle]! < index) low = middle + 1;
+    else high = middle;
+  }
+  return gaps[low] === index ? undefined : value;
+}
+
+export const cellLabels = { absent: "—", missing: "缺少字段", empty: "空值" } as const;
+export type CellState = keyof typeof cellLabels;
+
+// Carry state separately. A literal source value may equal a label.
+export function displayCell(row: SourceRow | null, index: number) {
+  const value = fieldValue(row, index);
+  if (value) return { text: value, state: null };
+  const state: CellState = row === null ? "absent" : value === undefined ? "missing" : "empty";
+  return { text: cellLabels[state], state };
+}
+
 export function cell(row: SourceRow | null, index: number): string {
-  if (row === null) return "—";
-  const value = row.values[index];
-  return value === undefined ? "缺少字段" : value === "" ? "空值" : value;
+  return displayCell(row, index).text;
+}
+
+export function keyParts(row: Difference, positions: number[]) {
+  const source = row.left ?? row.right;
+  const visible = positions.slice(0, 4).map(i => {
+    const { text, state } = displayCell(source, i);
+    return { text: clip(text, 80), state };
+  });
+  return { visible, more: positions.length - visible.length };
 }
 
 export function keyText(row: Difference, positions: number[]): string {
-  const source = row.left ?? row.right;
-  const visible = positions.slice(0, 4).map(i => clip(cell(source, i), 80));
-  if (positions.length > 4) visible.push(`另 ${positions.length - 4} 项`);
-  return visible.join(" / ");
+  const { visible, more } = keyParts(row, positions);
+  const labels = visible.map(item => item.text);
+  if (more) labels.push("另 " + more + " 项");
+  return labels.join(" / ");
 }
 
 // Count code points while keeping the amount of text laid out bounded. The
