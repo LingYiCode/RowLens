@@ -6,8 +6,10 @@ from collections import Counter
 import csv
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -267,6 +269,19 @@ def unavailable_temp(folder):
     return {**os.environ, "TMP": str(folder / "missing"), "TEMP": str(blocked)}
 
 
+def verify_invoker(binary):
+    # Both distributed binaries carry GPUI's UTF-8 Windows manifest.
+    # Read the declaration without loading or requesting elevation.
+    with binary.open("rb") as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        entries = re.findall(rb"<requestedExecutionLevel\b[^>]{1,256}>", image)
+    if len(entries) != 1 or not (
+        re.search(rb"""\blevel\s*=\s*["']asInvoker["']""", entries[0])
+        and re.search(rb"""\buiAccess\s*=\s*["']false["']""", entries[0])
+    ):
+        raise RuntimeError(f"{binary.name} must request asInvoker with uiAccess=false")
+    print(f"{binary.name}: asInvoker, uiAccess=false")
+
+
 def verify_windows_workspace(binary, folder, expected):
     env = unavailable_temp(folder)
     for temporary in (env, {**env, "TMP": env["TEMP"]}):
@@ -335,6 +350,9 @@ def verify_cli(binary, folder):
 
 def verify_binaries(binaries, snapshot_dir=None, cli_only=False):
     suffix = ".exe" if os.name == "nt" else ""
+    if os.name == "nt" and not cli_only:
+        verify_invoker(binaries / "rowlens-desktop.exe")
+        verify_invoker(binaries / "rowlens.exe")
     with tempfile.TemporaryDirectory(prefix="rowlens-") as tmp:
         folder = Path(tmp) / "跨平台 验收"
         folder.mkdir()
