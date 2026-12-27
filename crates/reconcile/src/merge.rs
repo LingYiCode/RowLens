@@ -125,6 +125,10 @@ pub(crate) fn compare(
         summary,
         column_scope,
         source_widths,
+        // Inputs have at most 16,384 columns. Keep the source indices once
+        // per comparison so short records need no per-field presence mask.
+        source_columns: [layout.left, layout.right]
+            .map(|indices| indices.into_iter().map(|i| i as u16).collect()),
         storage,
     })
 }

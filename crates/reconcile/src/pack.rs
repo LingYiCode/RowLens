@@ -151,7 +151,10 @@ pub(crate) fn decode(
     // Missing projected fields have empty placeholders. Extras belong only
     // to records wider than this particular input's original header.
     let actual = width(cells);
-    if actual > MAX_COLUMNS || projected > source_width || source_width > MAX_COLUMNS {
+    if !(1..=MAX_COLUMNS).contains(&actual)
+        || projected > source_width
+        || source_width > MAX_COLUMNS
+    {
         return Err(bad_index());
     }
     let count = projected + actual.saturating_sub(source_width);

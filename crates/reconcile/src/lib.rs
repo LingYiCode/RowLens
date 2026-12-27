@@ -10,6 +10,7 @@ mod input;
 mod merge;
 mod monitor;
 mod pack;
+mod presence;
 mod report;
 mod rules;
 mod runs;
@@ -23,6 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub use columns::{ColumnPair, ColumnRules, ColumnScope, ResolvedColumns, resolve_columns};
 pub use encoding::Encoding;
 pub use monitor::{StorageMonitor, StorageUsage};
+pub use presence::{Cell, RecordWidths, ReviewPage};
 pub use rules::{HeaderChange, RuleSet};
 use serde::Serialize;
 pub use space::{available_space, temporary_space};
@@ -142,6 +144,9 @@ impl Options {
 pub struct Row {
     /// Logical CSV record number. Headers are record 1.
     pub record: u64,
+    /// Projected results keep empty placeholders for missing source fields.
+    /// Use [Comparison::review_page] and [Comparison::cell] to distinguish
+    /// them from present empty text. Previews keep the original field order.
     pub values: Vec<String>,
 }
 
@@ -252,6 +257,7 @@ pub struct Comparison {
     pub column_scope: Option<ColumnScope>,
     key_columns: Vec<usize>,
     source_widths: [usize; 2],
+    source_columns: [Vec<u16>; 2],
     storage: monitor::Workspace,
 }
 
@@ -307,7 +313,7 @@ impl Comparison {
     /// None includes all differences. The offset is zero-based within the filter.
     /// Pages stop at the requested size or the page memory limit, whichever comes first.
     pub fn page(&self, kind: Option<Kind>, offset: u64, limit: usize) -> Result<Vec<Difference>> {
-        report::page(self, kind, offset, limit)
+        report::page(self, kind, offset, limit, None)
     }
 
     /// Translate a zero-based list position between filters, keeping the exact

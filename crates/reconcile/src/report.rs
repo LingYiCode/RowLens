@@ -15,7 +15,10 @@ use crate::monitor::{Measured, StorageMonitor};
 use crate::pack::{self, MAX_PACKED, Packet, bad_index, right};
 use crate::status::Status;
 use crate::transfer::Transfer;
-use crate::{Comparison, Difference, Error, Kind, Phase, Progress, Result, Summary, check_cancel};
+use crate::{
+    Comparison, Difference, Error, Kind, Phase, Progress, RecordWidths, Result, Summary,
+    check_cancel,
+};
 
 pub(crate) const DUPLICATE: u8 = 1;
 pub(crate) const PEER_BAD: u8 = 2;
@@ -284,7 +287,7 @@ impl Reader {
         Ok(())
     }
 
-    fn next(&mut self) -> Result<(Difference, usize)> {
+    fn next(&mut self) -> Result<(Difference, RecordWidths, usize)> {
         let Entry {
             kind,
             flags,
@@ -336,6 +339,7 @@ impl Reader {
                 changed,
                 issue,
             },
+            RecordWidths::from_cells(a, b),
             charge,
         ))
     }
@@ -436,6 +440,7 @@ pub(crate) fn page(
     kind: Option<Kind>,
     offset: u64,
     limit: usize,
+    mut widths: Option<&mut Vec<RecordWidths>>,
 ) -> Result<Vec<Difference>> {
     let count = c
         .summary
@@ -449,12 +454,16 @@ pub(crate) fn page(
     let mut reader = Reader::open(c, kind, offset)?;
     let mut budget = PAGE_BUDGET;
     for _ in 0..count {
-        let (row, charge) = reader.next()?;
+        let (row, actual, charge) = reader.next()?;
+        let charge = charge + usize::from(widths.is_some()) * size_of::<RecordWidths>();
         if charge > budget && !result.is_empty() {
             break;
         }
         budget = budget.saturating_sub(charge);
         result.push(row);
+        if let Some(sidecar) = &mut widths {
+            sidecar.push(actual);
+        }
     }
     Ok(result)
 }
@@ -530,7 +539,7 @@ pub(crate) fn export(
     )?;
     let mut reader = Reader::open(c, kind, 0)?;
     for _ in 0..total {
-        let (diff, _) = reader.next()?;
+        let (diff, _, _) = reader.next()?;
         out.write_field(diff.kind.label())?;
         out.write_field(&diff.issue)?;
         for side in [&diff.left, &diff.right] {
