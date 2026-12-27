@@ -186,6 +186,8 @@ internal sealed class Installation
         if (drive.Length != 3 || new DriveInfo(drive).DriveType != DriveType.Fixed ||
             path.Length > 188 || path.Length <= drive.Length || String.IsNullOrEmpty(profile) || String.IsNullOrEmpty(local))
             throw new IOException("请在本机固定磁盘中选择较短的专用文件夹。");
+        if (Under(Path.Combine(local, "Temp"), path))
+            throw new IOException("请选择独立的安装文件夹，不要包含账户临时目录。");
         foreach (var special in new[] { Environment.SpecialFolder.Windows, Environment.SpecialFolder.ProgramFiles,
                 Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.CommonApplicationData }) {
             if (Under(path, Environment.GetFolderPath(special)))

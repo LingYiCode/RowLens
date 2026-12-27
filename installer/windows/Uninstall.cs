@@ -1,95 +1,147 @@
-// Apache-2.0. The registered entry point accepts no paths or commands.
-using Microsoft.Win32.SafeHandles;
+// Apache-2.0. The registered entry point accepts no file or directory arguments.
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
-using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Forms;
 
 internal static class Uninstall
 {
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern SafeFileHandle CreateFile(string path, uint access, FileShare share, IntPtr security,
-                                            FileMode mode, uint flags, IntPtr template);
+    const string Prefix = "RowLens-Uninstall-";
+    const string EventPrefix = @"Local\RowLens.Uninstall.";
+    static readonly string Self = Assembly.GetExecutingAssembly().Location;
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool SetFileInformationByHandle(SafeFileHandle file, int type, ref uint value, uint size);
-
-    static IOException RemovalError()
+    static string TempRoot()
     {
-        int error = Marshal.GetLastWin32Error();
-        Console.Error.WriteLine("RowLens removal error " + error.ToString("X8"));
-        return new IOException("无法移除卸载程序，请检查文件占用、权限和文件系统支持后重试。");
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (String.IsNullOrEmpty(local)) throw new IOException("无法取得当前用户的临时目录。");
+        Installation.CheckParents(new DirectoryInfo(local));
+        string temp = Path.Combine(local, "Temp");
+        Installation.CheckParents(Directory.CreateDirectory(temp));
+        return temp;
     }
 
-    static void RemoveRegisteredSelf(Installation state)
+    static Installation Verified(string original)
     {
-        // Windows 10+ supports unlinking a name on handle close. Existing
-        // handles stay valid until closed. Respect DELETE rights, sharing
-        // restrictions and the read-only attribute. Never use a caller path.
-        const uint Read = 0x80000000, Delete = 0x10000, OpenReparsePoint = 0x200000;
-        const int FileDispositionInfoEx = 21;
-        const uint DispositionDelete = 1, PosixSemantics = 2;
-        var self = Assembly.GetExecutingAssembly().Location;
-        using (var handle = CreateFile(self, Read | Delete, FileShare.Read | FileShare.Delete,
-                                      IntPtr.Zero, FileMode.Open, OpenReparsePoint, IntPtr.Zero)) {
-            if (handle.IsInvalid) throw RemovalError();
-            using (var stream = new FileStream(handle, FileAccess.Read)) {
-                if (Installation.Hash(stream) != state.Hashes[Installation.Uninstaller])
-                    throw new IOException("卸载程序已变化，请检查安装位置。");
-                uint mode = DispositionDelete | PosixSemantics;
-                if (!SetFileInformationByHandle(handle, FileDispositionInfoEx, ref mode, sizeof(uint)))
-                    throw RemovalError();
-            }
-        }
-        if (File.Exists(self)) throw new IOException("卸载程序仍在使用中，请关闭后重试。");
+        var state = Installation.Current();
+        if (state == null || !String.Equals(original, Path.Combine(state.Location, Installation.Uninstaller),
+                                             StringComparison.OrdinalIgnoreCase) ||
+            !String.Equals(Installation.CheckFolder(state.Location), state.Location, StringComparison.OrdinalIgnoreCase) ||
+            state.Version != Package.Version ||
+            state.Inventory != Package.Inventory + ";" + Installation.Uninstaller + "=" + Installation.Hash(Self))
+            throw new IOException("无法核对安装位置或版本。请从“已安装的应用”打开行鉴卸载程序。");
+        foreach (string name in state.Hashes.Keys) Installation.CheckFile(state.Location, name, state);
+        return state;
     }
 
-    static void Remove()
+    static bool IsTest()
+    {
+        return Environment.GetEnvironmentVariable("ROWLENS_TEST_UNINSTALL_RESULT") == "1";
+    }
+
+    // Windows keeps a running image open. Hand off to an identical, verified
+    // copy in the user's own Temp directory. Its small executable is left to
+    // Windows' normal temporary-file lifecycle, never deleted while running.
+    static void HandOff(bool quiet)
     {
         using (Installation.Exclusive()) {
-            var state = Installation.Current();
-            string self = Assembly.GetExecutingAssembly().Location;
-            string folder = Installation.CheckFolder(Path.GetDirectoryName(self));
-            if (state == null || !String.Equals(state.Location, folder, StringComparison.OrdinalIgnoreCase) ||
-                Path.GetFileName(self) != Installation.Uninstaller || state.Version != Package.Version ||
-                state.Inventory != Package.Inventory + ";" + Installation.Uninstaller + "=" + Installation.Hash(self))
-                throw new IOException("无法核对安装位置或版本。请从“已安装的应用”打开行鉴卸载程序。");
-            foreach (string name in state.Hashes.Keys) Installation.CheckFile(folder, name, state);
+            var state = Verified(Self);
+            string id = Guid.NewGuid().ToString("N");
+            string folder = Path.Combine(TempRoot(), Prefix + id);
+            if (folder.StartsWith(state.Location + "\\", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("卸载工作目录不能位于安装目录内。");
+            Installation.CheckParents(Directory.CreateDirectory(folder));
+            string copy = Path.Combine(folder, Installation.Uninstaller);
+            File.Copy(Self, copy, false);
+            using (var file = File.OpenRead(copy))
+            using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset, EventPrefix + id)) {
+                if (Installation.Hash(file) != state.Hashes[Installation.Uninstaller])
+                    throw new IOException("无法验证卸载工作副本。");
+                var start = new ProcessStartInfo(copy) {
+                    UseShellExecute = false, WorkingDirectory = folder,
+                    Arguments = (quiet ? "--worker-quiet " : "--worker ") + Process.GetCurrentProcess().Id
+                };
+                using (var worker = Process.Start(start)) {
+                    if (!ready.WaitOne(15000) || worker.HasExited)
+                        throw new IOException("无法启动卸载工作副本。请检查当前用户的临时目录。");
+                    if (quiet && IsTest()) Console.Error.WriteLine("RowLens worker " + id);
+                }
+            }
+        }
+    }
+
+    static void Remove(int parentId, ref string testFolder)
+    {
+        string folder = Path.GetDirectoryName(Self);
+        string name = Path.GetFileName(folder);
+        Guid session;
+        if (!name.StartsWith(Prefix, StringComparison.Ordinal) ||
+            !Guid.TryParseExact(name.Substring(Prefix.Length), "N", out session) ||
+            !String.Equals(Self, Path.Combine(TempRoot(), name, Installation.Uninstaller),
+                           StringComparison.OrdinalIgnoreCase))
+            throw new IOException("卸载工作副本位置无效。");
+        Installation.CheckParents(new DirectoryInfo(folder));
+        string original;
+        using (var parent = Process.GetProcessById(parentId))
+        using (var ready = EventWaitHandle.OpenExisting(EventPrefix + session.ToString("N"))) {
+            original = parent.MainModule.FileName;
+            Verified(original);
+            ready.Set();
+            if (!parent.WaitForExit(30000) || parent.ExitCode != 0)
+                throw new IOException("原卸载程序尚未正常退出。");
+        }
+        testFolder = folder;
+        using (Installation.Exclusive()) {
+            var state = Verified(original);
             using (var changes = new Changes(state)) {
                 changes.Link(false, null);
                 if (state.Desktop) changes.Link(true, null);
-                foreach (var name in Installation.Parse(Package.Inventory).Keys) {
-                    Installation.CheckFile(folder, name, state);
-                    changes.Replace(Path.Combine(folder, name), null);
+                foreach (string item in state.Hashes.Keys) {
+                    Installation.CheckFile(state.Location, item, state);
+                    changes.Replace(Path.Combine(state.Location, item), null);
                 }
                 changes.Register(null);
-                RemoveRegisteredSelf(state);
                 changes.Committed = true;
             }
-            try { Directory.Delete(folder, false); }
-            catch (IOException) { /* Keep the directory and all user files. */ }
+            try { Directory.Delete(state.Location, false); }
+            catch (IOException) { /* Keep all remaining user files. */ }
         }
     }
 
     [STAThread]
     static int Main(string[] args)
     {
-        bool quiet = args.Length == 1 && args[0] == "--quiet";
-        if (!quiet && args.Length != 0) return 87;
+        bool worker = args.Length == 2 && (args[0] == "--worker" || args[0] == "--worker-quiet");
+        bool quiet = worker ? args[0] == "--worker-quiet" : args.Length == 1 && args[0] == "--quiet";
+        int parentId = 0;
+        if (worker ? !int.TryParse(args[1], out parentId) || parentId <= 0 : !quiet && args.Length != 0)
+            return 87;
         Application.EnableVisualStyles();
-        if (!quiet && MessageBox.Show("确定卸载行鉴？\n对账文件、保存的规则和偏好设置都会保留。",
+        if (!worker && !quiet && MessageBox.Show("确定卸载行鉴？\n对账文件、保存的规则和偏好设置都会保留。",
             Installation.Title, MessageBoxButtons.OKCancel, MessageBoxIcon.None,
             MessageBoxDefaultButton.Button2) != DialogResult.OK) return 1602;
+        int result = 1603;
+        string testFolder = null;
         try {
-            Remove();
-            if (!quiet) MessageBox.Show("行鉴已卸载。", Installation.Title);
-            return 0;
+            if (worker) {
+                Remove(parentId, ref testFolder);
+                if (!quiet) MessageBox.Show("行鉴已卸载。", Installation.Title);
+            } else HandOff(quiet);
+            result = 0;
         } catch (Exception error) {
             Console.Error.WriteLine("RowLens uninstall error " + error.HResult.ToString("X8"));
             if (!quiet) MessageBox.Show(error is IOException ? error.Message :
                 "卸载未完成。请关闭行鉴，检查当前用户的文件夹权限后重试。", Installation.Title);
-            return 1603;
         }
+        // Only the isolated verification account opts in. The parent exiting
+        // indicates dispatch, not successful removal of the installed files.
+        if (quiet && testFolder != null && IsTest()) {
+            string file = Path.Combine(testFolder, "status.tmp");
+            using (var output = new StreamWriter(new FileStream(file, FileMode.CreateNew, FileAccess.Write)))
+                output.Write(result);
+            File.Move(file, Path.Combine(testFolder, "status"));
+        }
+        return result;
     }
 }

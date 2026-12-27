@@ -31,26 +31,57 @@ if ($reference.Count -ne 7 -or (Test-Path $key) -or (Test-Path $prefs) -or (Test
 [IO.File]::WriteAllText($prefs, '{"appearance":"system","reduce_motion":null,"guide_seen":true}')
 $preferenceHash = (Get-FileHash -LiteralPath $prefs).Hash
 
-function Invoke-Checked([string]$Exe, [string[]]$Options, [string]$Tmp = $bad, [string]$Temp = $bad, [int]$Code = 0) {
+function Invoke-Checked([string]$Exe, [string[]]$Options, [string]$Tmp = $bad, [string]$Temp = $bad,
+                        [int]$Code = 0, [switch]$CancelDialog) {
     $info = [Diagnostics.ProcessStartInfo]::new($Exe)
     $info.UseShellExecute = $false
     $info.WorkingDirectory = $local
     $info.Environment['TMP'] = $Tmp
     $info.Environment['TEMP'] = $Temp
     $info.Environment['GPUI_ALLOW_SW_RENDERER'] = '1'
+    $uninstall = $Exe -like '*\RowLens-Uninstall.exe' -and $Options.Count -eq 1 -and $Options[0] -eq '--quiet'
+    if ($uninstall) {
+        $info.Environment['ROWLENS_TEST_UNINSTALL_RESULT'] = '1'
+        $imageHash = (Get-FileHash -LiteralPath $Exe).Hash
+    }
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
     foreach ($option in $Options) { $info.ArgumentList.Add($option) }
     $child = [Diagnostics.Process]::Start($info)
     $stdout = $child.StandardOutput.ReadToEndAsync()
     $stderr = $child.StandardError.ReadToEndAsync()
+    if ($CancelDialog) {
+        for ($i = 0; !$child.HasExited -and $child.MainWindowHandle -eq [IntPtr]::Zero -and $i -lt 150; $i++) {
+            Start-Sleep -Milliseconds 100
+            $child.Refresh()
+        }
+        if (!$child.CloseMainWindow()) {
+            if (!$child.HasExited) { $child.Kill() }
+            throw 'Could not cancel our own confirmation dialog.'
+        }
+    }
     if (!$child.WaitForExit(100000)) {
         $child.Kill($true)
         throw "Timeout in $([IO.Path]::GetFileName($Exe))."
     }
-    if ($child.ExitCode -ne $Code) {
+    $actual = $child.ExitCode
+    if ($uninstall) {
+        if ($actual -ne 0 -or $stderr.Result -notmatch 'RowLens worker ([a-f0-9]{32})') {
+            throw "Uninstall dispatch failed ($actual)."
+        }
+        $work = Join-Path $good ('RowLens-Uninstall-' + $Matches[1])
+        for ($i = 0; !(Test-Path -LiteralPath "$work\status") -and $i -lt 400; $i++) {
+            Start-Sleep -Milliseconds 100
+        }
+        if (!(Test-Path -LiteralPath "$work\status") -or
+            (Get-FileHash -LiteralPath "$work\RowLens-Uninstall.exe").Hash -ne $imageHash) {
+            throw 'Verified uninstall worker did not report its final status.'
+        }
+        $actual = [int][IO.File]::ReadAllText("$work\status")
+    }
+    if ($actual -ne $Code) {
         $detail = ($stderr.Result -split '\r?\n' | Where-Object { $_ -match '^RowLens [A-Za-z ]+ error [0-9A-F]{8}$' }) -join ' '
-        throw "$([IO.Path]::GetFileName($Exe)) exited with $($child.ExitCode), expected $Code. $detail"
+        throw "$([IO.Path]::GetFileName($Exe)) ended with $actual, expected $Code. $detail"
     }
     if ((Get-FileHash -LiteralPath $prefs).Hash -ne $preferenceHash -or
         [IO.File]::ReadAllText($bad) -ne 'a file, not a directory' -or
@@ -186,6 +217,9 @@ if (!$LifecycleOnly) {
 }
 $remove = "$default\RowLens-Uninstall.exe"
 Invoke-Checked $remove @('--quiet','--dir',$custom) -Code 87
+Invoke-Checked $remove @() -CancelDialog -Code 1602
+if ((Confirm-Installed $default $true) -ne $second) { throw 'Cancelling changed the installed product.' }
+Write-Output 'Cancelled the uninstall confirmation and verified all original files.'
 $lock = [IO.File]::OpenRead($remove)
 try {
     Invoke-Checked $remove @('--quiet') -Code 1603
