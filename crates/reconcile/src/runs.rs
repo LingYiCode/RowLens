@@ -11,6 +11,7 @@ use std::sync::atomic::AtomicBool;
 use tempfile::{NamedTempFile, TempPath};
 
 use crate::blocks;
+use crate::monitor::{Charge, Measured, StorageMonitor};
 use crate::pack::{MAX_PACKED, Packet, TAG_SUFFIX, bad_index};
 use crate::transfer::Transfer;
 use crate::{Error, Result, check_cancel};
@@ -22,6 +23,7 @@ const MAX_FAN_IN: usize = 48;
 
 struct Run {
     path: TempPath,
+    charge: Charge,
     rows: u64,
     plain_crc: Option<u32>,
 }
@@ -63,12 +65,20 @@ impl Schedule {
     }
 }
 
-fn new_file(dir: &Path, rows: u64, packed: bool) -> Result<(blocks::Writer<Transfer>, Run)> {
+fn new_file(
+    dir: &Path,
+    rows: u64,
+    packed: bool,
+    monitor: Option<&StorageMonitor>,
+) -> Result<(blocks::Writer<Measured>, Run)> {
     let (file, path) = NamedTempFile::new_in(dir)?.into_parts();
+    let output = Measured::new(Transfer::new(file, "临时排序文件写入"), monitor);
+    let charge = output.charge.clone();
     Ok((
-        blocks::writer(Transfer::new(file, "临时排序文件写入"), packed),
+        blocks::writer(output, packed),
         Run {
             path,
+            charge,
             rows,
             plain_crc: None,
         },
@@ -84,6 +94,7 @@ fn write_packet(target: &mut impl Write, packet: &Packet) -> std::io::Result<()>
 
 pub(crate) struct Sorter<'a> {
     dir: &'a Path,
+    monitor: Option<&'a StorageMonitor>,
     arena: Vec<u8>,
     slots: Vec<Slot>,
     schedule: Schedule,
@@ -91,7 +102,11 @@ pub(crate) struct Sorter<'a> {
 }
 
 impl<'a> Sorter<'a> {
-    pub(crate) fn new(dir: &'a Path, memory_mib: usize) -> Result<Self> {
+    pub(crate) fn new(
+        dir: &'a Path,
+        memory_mib: usize,
+        monitor: Option<&'a StorageMonitor>,
+    ) -> Result<Self> {
         if !(1..=1024).contains(&memory_mib) {
             return Err(Error::Invalid("排序缓冲须为 1 至 1024 MiB".into()));
         }
@@ -105,6 +120,7 @@ impl<'a> Sorter<'a> {
             .map_err(fail)?;
         Ok(Self {
             dir,
+            monitor,
             arena,
             slots,
             schedule: Schedule::default(),
@@ -121,7 +137,8 @@ impl<'a> Sorter<'a> {
             self.flush(cancel)?;
         }
         if size > self.arena.capacity() {
-            let (mut writer, mut run) = new_file(self.dir, 1, blocks::worthwhile(&packet.cells))?;
+            let (mut writer, mut run) =
+                new_file(self.dir, 1, blocks::worthwhile(&packet.cells), self.monitor)?;
             write_packet(&mut writer, packet)?;
             run.plain_crc = blocks::finish(writer)?;
             self.schedule.add(run, &packet.tag, &packet.tag);
@@ -143,6 +160,7 @@ impl<'a> Sorter<'a> {
             self.dir,
             self.slots.len() as u64,
             blocks::worthwhile(&self.arena),
+            self.monitor,
         )?;
         for chunk in self.slots.chunks(1024) {
             check_cancel(cancel)?;
@@ -201,6 +219,7 @@ impl Plan {
     pub(crate) fn compact(
         mut self,
         dir: &Path,
+        monitor: Option<&StorageMonitor>,
         mut next: impl FnMut() -> Result<()>,
     ) -> Result<Stream> {
         let mut record = Packet::default();
@@ -211,6 +230,7 @@ impl Plan {
                 dir,
                 inputs.iter().flatten().map(|r| r.rows).sum(),
                 inputs.iter().flatten().any(|r| r.plain_crc.is_none()),
+                monitor,
             )?;
             let mut stream = Stream::open(inputs)?;
             while stream.read(&mut record)? {
@@ -274,7 +294,9 @@ impl Stream {
             if !source.reader.is_empty()? {
                 return Err(bad_index());
             }
-            *slot = None;
+            let Source { reader, run } = slot.take().ok_or_else(bad_index)?;
+            drop(reader);
+            run.charge.remove(run.path);
         }
         if slot.is_none() {
             let Some(run) = self.pending[idx].pop_front() else {
@@ -324,7 +346,7 @@ mod tests {
     use super::*;
 
     fn one(dir: &Path, value: u8, packed: bool) -> Run {
-        let (mut writer, mut run) = new_file(dir, 1, packed).unwrap();
+        let (mut writer, mut run) = new_file(dir, 1, packed, None).unwrap();
         let packet = Packet {
             tag: vec![value; TAG_SUFFIX + 5],
             cells: vec![value; 70_000],
@@ -352,7 +374,7 @@ mod tests {
         };
         assert_eq!(plan.total_work(), 5);
         let mut stream = plan
-            .compact(dir.path(), || {
+            .compact(dir.path(), None, || {
                 panic!("disjoint files should not be rewritten")
             })
             .unwrap();
@@ -429,6 +451,46 @@ mod tests {
     }
 
     #[test]
+    fn monitored_compaction_releases_plain_and_compressed_files_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let monitor = StorageMonitor::default();
+        let bytes = || {
+            dir.path()
+                .read_dir()
+                .unwrap()
+                .map(|f| f.unwrap().metadata().unwrap().len())
+                .sum::<u64>()
+        };
+        let runs = [3u8, 1, 2, 5, 4].map(|id| {
+            let (mut file, mut run) = new_file(dir.path(), 1, id % 2 == 1, Some(&monitor)).unwrap();
+            let packet = Packet {
+                tag: vec![id; TAG_SUFFIX + 5],
+                cells: vec![id; 70_000],
+            };
+            write_packet(&mut file, &packet).unwrap();
+            run.plain_crc = blocks::finish(file).unwrap();
+            [run].into()
+        });
+        let plan = Plan {
+            runs: runs.into(),
+            fan_in: 2,
+        };
+        let initial = bytes();
+        assert!(initial > 0 && initial < 5 * 70_000);
+        assert_eq!(monitor.snapshot().temporary_bytes, initial);
+
+        let mut stream = plan.compact(dir.path(), Some(&monitor), || Ok(())).unwrap();
+        assert_eq!(monitor.snapshot().temporary_bytes, bytes());
+        let mut packet = Packet::default();
+        while stream.read(&mut packet).unwrap() {
+            assert_eq!(monitor.snapshot().temporary_bytes, bytes());
+        }
+        let final_usage = monitor.snapshot();
+        assert_eq!(final_usage.temporary_bytes, 0);
+        assert!(final_usage.peak_bytes >= initial);
+    }
+
+    #[test]
     fn mixed_formats_merge_in_order_and_cancelled_compaction_releases_all_files() {
         for cancel in [true, false] {
             let dir = tempfile::tempdir().unwrap();
@@ -440,7 +502,7 @@ mod tests {
             };
             let mut done = 0;
             let expected = plan.total_work();
-            let result = plan.compact(dir.path(), || {
+            let result = plan.compact(dir.path(), None, || {
                 done += 1;
                 if cancel && done == 2 {
                     Err(Error::Cancelled)

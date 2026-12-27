@@ -11,6 +11,7 @@ use std::sync::atomic::AtomicBool;
 use tempfile::NamedTempFile;
 
 use crate::input::PAGE_BUDGET;
+use crate::monitor::{Measured, StorageMonitor};
 use crate::pack::{self, MAX_PACKED, Packet, bad_index, right};
 use crate::status::Status;
 use crate::transfer::Transfer;
@@ -31,7 +32,10 @@ fn index(kind: Option<Kind>) -> usize {
     }
 }
 
-fn private_file(path: std::path::PathBuf) -> std::io::Result<Transfer> {
+fn private_file(
+    path: std::path::PathBuf,
+    monitor: Option<&StorageMonitor>,
+) -> std::io::Result<Measured> {
     let mut opts = File::options();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -39,27 +43,35 @@ fn private_file(path: std::path::PathBuf) -> std::io::Result<Transfer> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    Ok(Transfer::new(opts.open(path)?, "临时结果索引写入"))
+    Ok(Measured::new(
+        Transfer::new(opts.open(path)?, "临时结果索引写入"),
+        monitor,
+    ))
 }
 
 pub(crate) struct Writer {
-    data: BufWriter<Transfer>,
-    offsets: Vec<BufWriter<Transfer>>,
+    data: BufWriter<Measured>,
+    offsets: Vec<BufWriter<Measured>>,
     position: u64,
     pub(crate) summary: Summary,
 }
 
 impl Writer {
-    pub(crate) fn create(dir: &Path, left_rows: u64, right_rows: u64) -> Result<Self> {
+    pub(crate) fn create(
+        dir: &Path,
+        left_rows: u64,
+        right_rows: u64,
+        monitor: Option<&StorageMonitor>,
+    ) -> Result<Self> {
         let mut offsets = Vec::new();
         for i in 0..=4 {
             offsets.push(BufWriter::with_capacity(
                 64 << 10,
-                private_file(dir.join(format!("{i}.idx")))?,
+                private_file(dir.join(format!("{i}.idx")), monitor)?,
             ));
         }
         Ok(Self {
-            data: BufWriter::with_capacity(512 << 10, private_file(dir.join("rows"))?),
+            data: BufWriter::with_capacity(512 << 10, private_file(dir.join("rows"), monitor)?),
             offsets,
             position: 0,
             summary: Summary {
@@ -135,7 +147,7 @@ impl Writer {
 }
 
 fn open_index(c: &Comparison, kind: Option<Kind>) -> Result<Transfer> {
-    let path = c.storage.path().join(format!("{}.idx", index(kind)));
+    let path = c.storage.path()?.join(format!("{}.idx", index(kind)));
     Ok(Transfer::new(File::open(path)?, "临时索引读取"))
 }
 
@@ -214,7 +226,7 @@ impl Reader {
     }
 
     fn with_buffers(c: &Comparison, kind: Option<Kind>, data: usize, idx: usize) -> Result<Self> {
-        let dir = c.storage.path();
+        let dir = c.storage.path()?;
         Ok(Self {
             data: BufReader::with_capacity(
                 data,

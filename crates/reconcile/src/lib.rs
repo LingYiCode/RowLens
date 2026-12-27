@@ -8,6 +8,7 @@ mod columns;
 mod encoding;
 mod input;
 mod merge;
+mod monitor;
 mod pack;
 mod report;
 mod rules;
@@ -21,6 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use columns::{ColumnPair, ColumnRules, ColumnScope, ResolvedColumns, resolve_columns};
 pub use encoding::Encoding;
+pub use monitor::{StorageMonitor, StorageUsage};
 pub use rules::{HeaderChange, RuleSet};
 use serde::Serialize;
 pub use space::{available_space, temporary_space};
@@ -250,7 +252,7 @@ pub struct Comparison {
     pub column_scope: Option<ColumnScope>,
     key_columns: Vec<usize>,
     source_widths: [usize; 2],
-    storage: tempfile::TempDir,
+    storage: monitor::Workspace,
 }
 
 /// Read only the header and a bounded sample of data records.
@@ -275,7 +277,13 @@ pub fn compare_with_rules(
     cancel: &AtomicBool,
     progress: impl FnMut(Progress),
 ) -> Result<Comparison> {
-    merge::compare(options, merge::Binding::Manual(rules), cancel, progress)
+    merge::compare(
+        options,
+        merge::Binding::Manual(rules),
+        None,
+        cancel,
+        progress,
+    )
 }
 
 /// Require the saved key order and input formats. Compare by exact column
@@ -286,7 +294,13 @@ pub fn compare_with_profile(
     cancel: &AtomicBool,
     progress: impl FnMut(Progress),
 ) -> Result<Comparison> {
-    merge::compare(options, merge::Binding::Saved(profile), cancel, progress)
+    merge::compare(
+        options,
+        merge::Binding::Saved(profile),
+        None,
+        cancel,
+        progress,
+    )
 }
 
 impl Comparison {

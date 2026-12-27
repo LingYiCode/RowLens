@@ -1,6 +1,7 @@
 use std::sync::atomic::AtomicBool;
 
 use crate::input::Table;
+use crate::monitor::{StorageMonitor, Workspace};
 use crate::pack::{Packet, key, right};
 use crate::report::{DUPLICATE, PEER_BAD, Writer};
 use crate::runs::{Sorter, Stream};
@@ -18,6 +19,7 @@ pub(crate) enum Binding<'a> {
 pub(crate) fn compare(
     options: &Options,
     binding: Binding<'_>,
+    monitor: Option<&StorageMonitor>,
     cancel: &AtomicBool,
     mut progress: impl FnMut(Progress),
 ) -> Result<Comparison> {
@@ -39,9 +41,11 @@ pub(crate) fn compare(
     };
     let layout = resolve_columns(&left.headers, &right.headers, &options.keys, rules)?;
     let source_widths = [left.headers.len(), right.headers.len()];
-    let storage = crate::space::workspace(options.temp_dir.as_deref())?;
-    let dir = storage.path();
-    let mut sorter = Sorter::new(dir, options.memory_mib)?;
+    let storage = Workspace::new(options.temp_dir.as_deref(), monitor)?;
+    let dir = storage.path()?;
+    // The parent is on the same volume and survives workspace cleanup.
+    let _sampler = monitor.and_then(|m| m.sample(dir.parent().unwrap_or(dir)));
+    let mut sorter = Sorter::new(dir, options.memory_mib, monitor)?;
     let mut left_rows = 0;
     let mut right_rows = 0;
     for (table, is_right, columns) in [
@@ -84,10 +88,10 @@ pub(crate) fn compare(
         cancel,
         &mut progress,
     )?;
-    let mut out = Writer::create(dir, left_rows, right_rows)?;
+    let mut out = Writer::create(dir, left_rows, right_rows, monitor)?;
     // Release run readers and their temporary files before handing results to the UI.
     {
-        let mut stream = plan.compact(dir, || status.next())?;
+        let mut stream = plan.compact(dir, monitor, || status.next())?;
         reconcile(&mut stream, &mut out, &mut status)?;
     }
     let summary = out.finish()?;
