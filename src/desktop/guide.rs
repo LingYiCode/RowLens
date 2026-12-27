@@ -25,7 +25,10 @@ pub(super) enum Step {
 impl Step {
     fn copy(self) -> (&'static str, &'static str) {
         match self {
-            Self::Sample => ("1 / 6   试一笔订单", "点「载入示例」，用内置表格练习。"),
+            Self::Sample => (
+                "1 / 6   试一笔订单",
+                "点「载入示例」练习。\n无需管理员权限，原表不变。",
+            ),
             Self::Order => ("2 / 6   订单号", "勾选「订单号」，匹配同一订单。"),
             Self::Line => ("3 / 6   明细编号", "用「明细编号」区分商品。"),
             Self::Compare => ("4 / 6   开始对账", "按两列匹配，核对其余字段。"),
