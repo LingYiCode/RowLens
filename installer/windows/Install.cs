@@ -2,6 +2,7 @@
 using Microsoft.Win32;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -35,6 +36,8 @@ internal sealed class Install
 
     internal Install()
     {
+        if (String.IsNullOrEmpty(Local))
+            throw new IOException("无法取得当前用户的本地目录。");
         using (var key = Registry.CurrentUser.OpenSubKey(Key)) {
             if (key == null) return;
             string product = key.GetValue("Product") as string;
@@ -107,6 +110,9 @@ internal sealed class Install
 
     internal string Validate(string input, bool desktop)
     {
+        Version existing;
+        if (Version.TryParse(PreviousVersion, out existing) && existing > new Version(Package.Version))
+            throw new IOException("此账户已安装较新版本，请使用最新安装包。");
         var candidate = input.Trim().Replace('/', '\\');
         if (candidate.Length < 4 || candidate[1] != ':' || candidate[2] != '\\' ||
             candidate.IndexOfAny(new[] { '"', '*', '?', '\n', '\r' }) >= 0)
@@ -133,12 +139,37 @@ internal sealed class Install
         return target;
     }
 
-    static void CheckShortcut(Environment.SpecialFolder folder, bool owned)
+    void CheckShortcut(Environment.SpecialFolder folder, bool owned)
     {
-        var link = Path.Combine(Environment.GetFolderPath(folder), Title + ".lnk");
-        if ((File.Exists(link) || Directory.Exists(link)) &&
-            (!owned || (File.GetAttributes(link) & FileAttributes.ReparsePoint) != 0))
-            throw new IOException("已存在同名快捷方式。请先保留并重命名它，或取消创建桌面快捷方式。");
+        string path = Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify);
+        if (String.IsNullOrEmpty(path)) throw new IOException("无法取得当前用户的快捷方式目录。");
+        var link = Path.Combine(path, Title + ".lnk");
+        if (!File.Exists(link) && !Directory.Exists(link)) return;
+        if (owned && PreviousPath != null && File.Exists(link) &&
+            (File.GetAttributes(link) & FileAttributes.ReparsePoint) == 0) {
+            // Open the existing link with the shell. Never save or follow it.
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
+            dynamic shortcut = shell.CreateShortcut(link);
+            if (String.Equals((string)shortcut.TargetPath, Path.Combine(PreviousPath, DesktopExe),
+                              StringComparison.OrdinalIgnoreCase) && String.IsNullOrEmpty((string)shortcut.Arguments))
+                return;
+        }
+        throw new IOException("同名快捷方式已存在或被改动，请将它重命名后再安装。");
+    }
+
+    internal static Process OpenDesktop(string location)
+    {
+        var exe = Path.Combine(location, DesktopExe);
+        // Bind the completion button to the installed payload, even if the
+        // wizard was left open while someone replaced the file.
+        using (var file = File.OpenRead(exe)) {
+            if ((File.GetAttributes(exe) & FileAttributes.ReparsePoint) != 0 ||
+                Array.IndexOf(Package.Inventory.Split(';'), DesktopExe + "=" + Hash(file)) < 0)
+                throw new IOException("安装后的程序与安装包不一致。");
+            return Process.Start(new ProcessStartInfo(exe) {
+                WorkingDirectory = location, UseShellExecute = false
+            });
+        }
     }
 
     static uint Apply(string image, string location, bool desktop, CancellationToken stop)

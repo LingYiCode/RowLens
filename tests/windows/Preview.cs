@@ -31,6 +31,16 @@ static class Preview
                 form.Show();
                 var box = (TextBox)wizard.GetField("folder", Private).GetValue(form);
                 box.Text = @"D:\我的工具\RowLens";
+                var next = (Button)wizard.GetField("next", Private).GetValue(form);
+                var back = (Button)wizard.GetField("back", Private).GetValue(form);
+                if (form.AcceptButton != next || next.Text != "下一步" ||
+                    form.CancelButton != (Button)wizard.GetField("cancel", Private).GetValue(form))
+                    throw new InvalidOperationException("Welcome keyboard navigation is unavailable.");
+                next.PerformClick();
+                if (!back.Visible || !box.Visible || box.ReadOnly || !box.Focus())
+                    throw new InvalidOperationException("The installation folder is not keyboard accessible.");
+                back.PerformClick();
+                if (form.Contains(box) || back.Visible) throw new InvalidOperationException("Cannot return to the welcome step.");
                 wizard.GetField("result", Private).SetValue(form, 0);
                 var names = new[] { "welcome", "options", "confirm", null, "finish" };
                 for (int i = 0; i < names.Length; i++) {

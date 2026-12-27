@@ -1,7 +1,6 @@
 // Apache-2.0. WinForms keeps keyboard navigation, focus and screen-reader
 // semantics native. All layout measurements use 96-DPI logical pixels.
 using System;
-using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
@@ -241,12 +240,10 @@ internal sealed class Wizard : Form
         if (step == 4) {
             if (open.Checked && result == 0) {
                 try {
-                    Process.Start(new ProcessStartInfo(Path.Combine(folder.Text, Install.DesktopExe)) {
-                        WorkingDirectory = folder.Text, UseShellExecute = false
-                    });
+                    using (Install.OpenDesktop(folder.Text)) { }
                 } catch (Exception) {
                     open.Checked = false;
-                    notice.Text = "应用已安装。请尝试从开始菜单打开行鉴。";
+                    notice.Text = "无法验证或打开行鉴，请检查安装文件。";
                     return;
                 }
             }

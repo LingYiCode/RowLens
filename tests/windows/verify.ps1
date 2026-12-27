@@ -97,6 +97,28 @@ function Remove-TestProduct([string]$Product, [string]$Target) {
     }
 }
 
+function Confirm-DesktopLaunch([string]$Target) {
+    # Invoke the same hash-checked action used by the wizard's Finish button.
+    # Only the returned process can receive the close request.
+    $env:GPUI_ALLOW_SW_RENDERER = '1'
+    $type = [Reflection.Assembly]::LoadFrom($setup).GetType('Install', $true)
+    $open = $type.GetMethod('OpenDesktop', [Reflection.BindingFlags]'NonPublic,Static')
+    $app = $open.Invoke($null, [object[]]@($Target))
+    try {
+        for ($i = 0; !$app.HasExited -and $app.MainWindowHandle -eq [IntPtr]::Zero -and $i -lt 150; $i++) {
+            Start-Sleep -Milliseconds 100
+            $app.Refresh()
+        }
+        if ($app.HasExited -or $app.MainModule.FileName -ne "$Target\rowlens-desktop.exe" -or
+            !$app.CloseMainWindow() -or !$app.WaitForExit(20000)) {
+            throw 'The setup completion action did not open and close the installed RowLens window.'
+        }
+    } finally {
+        if (!$app.HasExited) { $app.Kill() }
+        $app.Dispose()
+    }
+}
+
 $collision = "$custom\README.md"
 [IO.File]::WriteAllText($collision, 'unrelated file')
 Invoke-Checked $setup @('--quiet','--dir',$custom) -Code 1603
@@ -110,6 +132,15 @@ $first = Confirm-Installed $default $true
 foreach ($file in 'samples.csv','rules.rowlens.json','keep.txt') {
     [IO.File]::WriteAllText("$default\$file", "preserve $file")
 }
+$original = [IO.File]::ReadAllBytes($desktop)
+$replacement = (New-Object -ComObject WScript.Shell).CreateShortcut($desktop)
+$replacement.TargetPath = "$default\keep.txt"
+$replacement.Save()
+$replacementHash = (Get-FileHash -LiteralPath $desktop).Hash
+Invoke-Checked $setup @('--quiet') -Code 1603
+if ((Get-FileHash -LiteralPath $desktop).Hash -ne $replacementHash -or
+    (Get-ItemPropertyValue $key Product) -ne $first) { throw 'Upgrade overwrote an unrelated shortcut.' }
+[IO.File]::WriteAllBytes($desktop, $original)
 Invoke-Checked $setup @('--quiet')
 $second = Confirm-Installed $default $true
 if ($first -eq $second) { throw 'The upgrade did not change the MSI product.' }
@@ -118,7 +149,8 @@ if ((Confirm-Installed $default $true) -ne $second) { throw 'Same-version repair
 Write-Output 'Verified default installation, major upgrade and same-version repair with invalid TMP and/or TEMP.'
 Invoke-Checked "$default\rowlens.exe" @('demo','--json')
 Invoke-Checked "$default\rowlens-desktop.exe" @('--smoke-test')
-Write-Output 'Installed command line and six-step native desktop guide passed as a standard user.'
+Confirm-DesktopLaunch $default
+Write-Output 'Installed CLI, six-step guide and setup completion launch passed as a standard user.'
 Remove-TestProduct $second $default
 foreach ($file in 'samples.csv','rules.rowlens.json','keep.txt') {
     if ([IO.File]::ReadAllText("$default\$file") -ne "preserve $file") { throw 'Uninstall modified an unrelated file.' }
