@@ -29,9 +29,12 @@ Windows 构建没有代码签名。macOS 应用仅使用本机临时签名，未
 
 ### Windows 安装验收
 
-[打包脚本](../.github/scripts/package.py)从同一目录生成 ZIP 和 `RowLens-v版本号-setup-x64.exe`。目录只含两个可执行文件、使用说明和四份许可及声明文件。[Windows 构建脚本](../installer/windows/build.ps1)使用 [Windows 2025 运行器](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md)预装的 WiX 3 和 .NET Framework 编译器，生成供当前用户安装的包。
+[打包脚本](../.github/scripts/package.py)从同一目录生成 ZIP 和 `RowLens-v版本号-setup-x64.exe`。目录只含两个可执行文件、使用说明和四份许可及声明文件。[Windows 构建脚本](../installer/windows/build.ps1)使用 [Windows 2025 运行器](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md)自带的 .NET Framework 编译器生成当前用户安装向导和卸载程序。安装版额外包含 `RowLens-Uninstall.exe`，仅在当前账户登记卸载入口。
 
-仅在 GitHub 托管的 Windows 打包作业中运行[普通用户验收](../tests/windows-installer.ps1)。它使用隔离的标准账户核对安装、升级、卸载与个人数据保留。拉取请求和常规 CI 不创建测试账户。请勿在个人电脑上运行此脚本。
+仅在 GitHub 托管的 Windows 打包作业中运行[普通用户验收](../tests/windows-installer.ps1)。拉取请求和常规 CI 不创建测试账户。请勿在个人电脑上运行此脚本。
+
+- 手动预演先用七个小文本文件检查安装、升级、修复和卸载，尽早发现文件权限问题。测试文件不执行，也不进入正式制品。
+- 手动预演和版本标签都完整验证实际安装包。隔离的标准账户逐一核对安装目录与 ZIP 内的七个文件，启动桌面与 CLI，检查引导、升级、快捷方式、卸载和个人数据保留。
 
 手动打包后可下载独立的 `installer-preview` 制品，检查向导布局。预览仅含测试窗口，保留 7 天，不进入正式安装程序、压缩包或发布附件。
 

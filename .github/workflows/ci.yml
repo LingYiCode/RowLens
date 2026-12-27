@@ -46,6 +46,28 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check installer lifecycle early with synthetic files (manual preview only)
+        if: runner.os == 'Windows' && inputs.package && github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          ROWLENS_CI_HOST: ${{ runner.environment }}
+        run: |
+          if ($env:ROWLENS_CI_HOST -ne 'github-hosted') { throw 'Requires a disposable GitHub-hosted runner.' }
+          $scratch = Join-Path $env:RUNNER_TEMP ("rowlens-preview-" + [Guid]::NewGuid().ToString('N'))
+          $payload = Join-Path $scratch 'RowLens-v0.0.2-windows-x64'
+          [IO.Directory]::CreateDirectory($payload) | Out-Null
+          try {
+            # Text only. Neither these files nor the preview installer enter dist/packages.
+            foreach ($name in 'rowlens.exe','rowlens-desktop.exe','README.md','LICENSE','NOTICE','LICENSE-Lucide','THIRD-PARTY-NOTICES.txt') {
+              [IO.File]::WriteAllText((Join-Path $payload $name), "Fixture only: $name")
+            }
+            Compress-Archive -LiteralPath $payload -DestinationPath "$scratch\fixture.zip"
+            ./installer/windows/build.ps1 -Payload $payload -Version '0.0.2' -Output "$scratch\fixture.exe"
+            ./tests/windows-installer.ps1 -Installer "$scratch\fixture.exe" -Archive "$scratch\fixture.zip" -LifecycleOnly
+          } finally {
+            Remove-Item -LiteralPath $scratch -Recurse -Force
+          }
+
       - name: Lint GitHub workflows
         if: runner.os == 'Linux'
         shell: bash
@@ -116,7 +138,7 @@ jobs:
             "${cmd[@]}" .github/scripts/verify_native.py --profile debug --snapshot-dir dist/fixture
           fi
 
-      - name: Verify Windows install, upgrade and uninstall as a standard user
+      - name: Verify real Windows install, desktop launch, upgrade and uninstall as a standard user
         if: >-
           runner.os == 'Windows' && inputs.package &&
           (github.event_name == 'workflow_dispatch' ||
