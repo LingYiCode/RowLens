@@ -82,7 +82,9 @@ internal static class Package {
         if (!$image.Contains($entry)) { throw "Setup manifest is missing $entry." }
     }
     [IO.Directory]::CreateDirectory((Split-Path -Parent $Output)) | Out-Null
-    [IO.File]::Move($exe, $Output)
+    # A same-volume move would retain the build account's private temp ACL.
+    # Create a new file inheriting the destination permissions, never overwrite.
+    [IO.File]::Copy($exe, $Output, $false)
     Write-Output "Verified a limited, per-user RowLens $Version setup package."
 } finally {
     Remove-Item -LiteralPath $build -Recurse -Force
