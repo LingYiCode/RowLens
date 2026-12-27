@@ -4,10 +4,70 @@ using Microsoft.Win32;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Threading;
+using System.Text;
+
+// Explicitly request IShellLinkW. The file name, description and target
+// may be Chinese on a system configured with a different ANSI code page.
+internal static class Shortcut
+{
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+    class ShellLink { }
+
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellLinkW
+    {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size, IntPtr data, uint flags);
+        void GetIDList(out IntPtr id);
+        void SetIDList(IntPtr id);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string value);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string value);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string value);
+        void GetHotkey(out ushort hotkey);
+        void SetHotkey(ushort hotkey);
+        void GetShowCmd(out int show);
+        void SetShowCmd(int show);
+        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size, out int index);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string value, int index);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string value, uint reserved);
+        void Resolve(IntPtr window, uint flags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string value);
+    }
+
+    internal static void Save(string link, string folder)
+    {
+        var shell = (IShellLinkW)new ShellLink();
+        try {
+            shell.SetPath(Path.Combine(folder, Installation.DesktopExe));
+            shell.SetWorkingDirectory(folder);
+            shell.SetDescription("本地 CSV 对账与差异审阅");
+            ((IPersistFile)shell).Save(link, true);
+        } finally { Marshal.FinalReleaseComObject(shell); }
+        if (!Matches(link, folder)) throw new IOException("无法核对快捷方式的目标位置。");
+    }
+
+    internal static bool Matches(string link, string folder)
+    {
+        var shell = (IShellLinkW)new ShellLink();
+        try {
+            ((IPersistFile)shell).Load(link, 0);
+            var target = new StringBuilder(260);
+            var args = new StringBuilder(32768);
+            shell.GetPath(target, target.Capacity, IntPtr.Zero, 4); // SLGP_RAWPATH, never Resolve.
+            shell.GetArguments(args, args.Capacity);
+            return args.Length == 0 && String.Equals(target.ToString(), Path.Combine(folder, Installation.DesktopExe),
+                                                   StringComparison.OrdinalIgnoreCase);
+        } finally { Marshal.FinalReleaseComObject(shell); }
+    }
+}
 
 internal sealed class Installation
 {
@@ -175,13 +235,8 @@ internal sealed class Installation
         var link = Path.Combine(parent, Title + ".lnk");
         if (!File.Exists(link) && !Directory.Exists(link)) return link;
         if (state != null && (!desktop || state.Desktop) && File.Exists(link) &&
-            (File.GetAttributes(link) & FileAttributes.ReparsePoint) == 0) {
-            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
-            dynamic shortcut = shell.CreateShortcut(link);
-            if (String.Equals((string)shortcut.TargetPath, Path.Combine(state.Location, DesktopExe),
-                              StringComparison.OrdinalIgnoreCase) && String.IsNullOrEmpty((string)shortcut.Arguments))
-                return link;
-        }
+            (File.GetAttributes(link) & FileAttributes.ReparsePoint) == 0 && Shortcut.Matches(link, state.Location))
+            return link;
         throw new IOException("同名快捷方式已存在或被改动，请将它重命名后再继续。");
     }
 
@@ -241,15 +296,9 @@ internal sealed class Changes : IDisposable
         string folder = Path.GetDirectoryName(target);
         Installation.CheckParents(Directory.CreateDirectory(folder));
         string source = Temporary(folder, ".lnk");
-        // WSH creates a new link, rather than parsing an empty placeholder.
-        File.Delete(source);
-        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
-        dynamic link = shell.CreateShortcut(source);
-        link.TargetPath = Path.Combine(next.Location, Installation.DesktopExe);
-        link.WorkingDirectory = next.Location;
-        link.Description = "本地 CSV 对账与差异审阅";
-        link.Save();
+        Shortcut.Save(source, next.Location);
         Replace(target, source);
+        if (!Shortcut.Matches(target, next.Location)) throw new IOException("请检查快捷方式的目标位置。");
     }
 
     internal void Register(Installation next)

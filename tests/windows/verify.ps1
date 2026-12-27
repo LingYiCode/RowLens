@@ -67,6 +67,17 @@ function Invoke-Checked([string]$Exe, [string[]]$Options, [string]$Tmp = $bad, [
     }
 }
 
+function Read-Link([string]$Path, [string]$Kind) {
+    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { throw "$Kind shortcut is missing." }
+    # Read independently of the installer's IShellLinkW implementation.
+    $shell = New-Object -ComObject Shell.Application
+    $folder = $shell.NameSpace([IO.Path]::GetDirectoryName($Path))
+    if (!$folder) { throw "Cannot locate the $Kind shell folder." }
+    $item = $folder.ParseName([IO.Path]::GetFileName($Path))
+    if (!$item) { throw "Cannot resolve the $Kind Unicode shortcut name." }
+    return $item.GetLink
+}
+
 function Confirm-Installed([string]$Target, [bool]$HasDesktop) {
     $installed = Get-ItemProperty -LiteralPath $key
     $remove = "$Target\RowLens-Uninstall.exe"
@@ -76,11 +87,16 @@ function Confirm-Installed([string]$Target, [bool]$HasDesktop) {
         !(Test-Path -LiteralPath $remove) -or (Test-Path $desktop) -ne $HasDesktop) {
         throw 'Invalid per-user registration or desktop selection.'
     }
-    $shell = New-Object -ComObject WScript.Shell
     foreach ($link in $menu,$desktop) {
         if ($link -eq $desktop -and !$HasDesktop) { continue }
-        if (!(Test-Path -LiteralPath $link) -or $shell.CreateShortcut($link).TargetPath -ne "$Target\rowlens-desktop.exe") {
-            throw 'The installed shortcut does not launch the approved desktop binary.'
+        $kind = if ($link -eq $desktop) { 'Desktop' } else { 'Start menu' }
+        $shortcut = Read-Link $link $kind
+        if (!$shortcut.Path) { throw "$kind shortcut has an empty target." }
+        if ($shortcut.Arguments) { throw "$kind shortcut has unexpected arguments." }
+        if ($shortcut.Path -ne "$Target\rowlens-desktop.exe") {
+            $exists = Test-Path -LiteralPath $shortcut.Path -PathType Leaf
+            $basename = [IO.Path]::GetFileName($shortcut.Path) -eq 'rowlens-desktop.exe'
+            throw "$kind target differs from the installed path. Exists=$exists, expected name=$basename."
         }
     }
     foreach ($file in $reference) {
@@ -111,7 +127,7 @@ function Confirm-DesktopLaunch([string]$Target) {
     $env:GPUI_ALLOW_SW_RENDERER = '1'
     $type = [Reflection.Assembly]::LoadFrom($setup).GetType('Install', $true)
     $open = $type.GetMethod('OpenDesktop', [Reflection.BindingFlags]'NonPublic,Static')
-    $app = $open.Invoke($null, [object[]]@($Target))
+    $app = $open.Invoke($null, [object[]]@($Target.ToString()))
     try {
         for ($i = 0; !$app.HasExited -and $app.MainWindowHandle -eq [IntPtr]::Zero -and $i -lt 150; $i++) {
             Start-Sleep -Milliseconds 100
@@ -142,8 +158,8 @@ foreach ($file in 'samples.csv','rules.rowlens.json','keep.txt') {
     [IO.File]::WriteAllText("$default\$file", "preserve $file")
 }
 $original = [IO.File]::ReadAllBytes($desktop)
-$replacement = (New-Object -ComObject WScript.Shell).CreateShortcut($desktop)
-$replacement.TargetPath = "$default\keep.txt"
+$replacement = Read-Link $desktop 'Desktop'
+$replacement.Path = "$default\keep.txt"
 $replacement.Save()
 $replacementHash = (Get-FileHash -LiteralPath $desktop).Hash
 Invoke-Checked $setup @('--quiet') -Code 1603
