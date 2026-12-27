@@ -49,6 +49,27 @@ internal sealed class Wizard : Form
         }, x, y, w, h);
     }
 
+    void Round(Control control)
+    {
+        // Keep native controls, keyboard focus and high contrast. Only paint
+        // over their outside corners, including when rendered to a bitmap.
+        if (Contrast) return;
+        control.Paint += (s, e) => {
+            using (var path = new GraphicsPath(FillMode.Alternate))
+            using (var brush = new SolidBrush(control.Parent.BackColor)) {
+                int d = Px(16), r = control.Width - d, b = control.Height - d;
+                path.AddRectangle(Rectangle.Inflate(control.ClientRectangle, 2, 2));
+                path.AddArc(0, 0, d, d, 180, 90);
+                path.AddArc(r, 0, d, d, 270, 90);
+                path.AddArc(r, b, d, d, 0, 90);
+                path.AddArc(0, b, d, d, 90, 90);
+                path.CloseFigure();
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                e.Graphics.FillPath(brush, path);
+            }
+        };
+    }
+
     Button ActionButton(Control parent, string text, int x, int y, int w, bool primary, EventHandler click)
     {
         var button = Place(parent, new Button {
@@ -57,16 +78,8 @@ internal sealed class Wizard : Form
             UseVisualStyleBackColor = false
         }, x, y, w, 38);
         button.FlatAppearance.BorderSize = 0;
+        Round(button);
         if (!Contrast) {
-            using (var path = new GraphicsPath()) {
-                int d = Px(14), r = button.Width - d, b = button.Height - d;
-                path.AddArc(0, 0, d, d, 180, 90);
-                path.AddArc(r, 0, d, d, 270, 90);
-                path.AddArc(r, b, d, d, 0, 90);
-                path.AddArc(0, b, d, d, 90, 90);
-                path.CloseFigure();
-                button.Region = new Region(path);
-            }
             button.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(10, 90, 75) : Soft;
         }
         button.Click += click;
@@ -105,6 +118,7 @@ internal sealed class Wizard : Form
         AcceptButton = next;
         CancelButton = cancel;
         folder = new TextBox { Text = install.PreviousPath ?? Install.DefaultPath,
+            BorderStyle = BorderStyle.None, BackColor = Paper, ForeColor = Ink,
             AccessibleName = "安装位置", ReadOnly = install.PreviousPath != null };
         desktop = new CheckBox { Text = "在桌面创建快捷方式", Checked = install.HadDesktop };
         open = new CheckBox { Text = "打开行鉴", Checked = true };
@@ -133,10 +147,32 @@ internal sealed class Wizard : Form
     void Details(string first, string a, string second, string b)
     {
         var area = Place(page, new Panel { BackColor = Soft }, 0, 88, 540, 113);
+        Round(area);
         TextAt(area, first, 18, 13, 100, 33, 14, Jade, true);
         TextAt(area, a, 125, 13, 396, 33, 13, Ink, false);
         TextAt(area, second, 18, 65, 100, 33, 14, Jade, true);
         TextAt(area, b, 125, 65, 396, 33, 13, Ink, false);
+    }
+
+    void LocationField()
+    {
+        var box = Place(page, new Panel { BackColor = Paper }, 0, 81, folder.ReadOnly ? 540 : 447, 38);
+        Place(box, folder, 10, 9, folder.ReadOnly ? 520 : 427, 22);
+        box.MouseDown += (s, e) => folder.Focus();
+        box.Enter += (s, e) => box.Invalidate();
+        box.Leave += (s, e) => box.Invalidate();
+        box.Paint += (s, e) => {
+            using (var pen = new Pen(box.ContainsFocus ? Jade : Muted, box.ContainsFocus ? Px(2) : 1)) {
+                pen.Alignment = PenAlignment.Inset;
+                e.Graphics.DrawRectangle(pen, 0, 0, box.Width - 1, box.Height - 1);
+            }
+        };
+        if (!folder.ReadOnly) {
+            var browse = ActionButton(page, "浏览", 455, 81, 85, false, Browse);
+            browse.BackColor = Soft;
+            browse.ForeColor = Jade;
+            if (!Contrast) browse.FlatAppearance.MouseOverBackColor = Line;
+        }
     }
 
     internal void ShowPage(int index)
@@ -146,7 +182,8 @@ internal sealed class Wizard : Form
         counter.Text = stages[index] + "    " + (index + 1) + " / 5";
         notice.Text = "";
         page.SuspendLayout();
-        foreach (Control saved in new Control[] { folder, desktop, open }) page.Controls.Remove(saved);
+        foreach (Control saved in new Control[] { folder, desktop, open })
+            if (saved.Parent != null) saved.Parent.Controls.Remove(saved);
         while (page.Controls.Count != 0) page.Controls[0].Dispose();
         back.Visible = index == 1 || index == 2;
         next.Enabled = index != 3;
@@ -160,8 +197,7 @@ internal sealed class Wizard : Form
         } else if (index == 1) {
             Heading("选择安装位置", folder.ReadOnly ? "将更新此账户已安装的行鉴，保留现有位置。" :
                 "可使用默认位置，或选择自己拥有的本机文件夹。");
-            Place(page, folder, 0, 87, folder.ReadOnly ? 540 : 447, 32);
-            if (!folder.ReadOnly) ActionButton(page, "浏览", 455, 81, 85, false, Browse);
+            LocationField();
             TextAt(page, "开始菜单将添加“行鉴 RowLens”。", 0, 126, 520, 30, 13, Muted, false);
             Place(page, desktop, 0, 162, 470, 32);
         } else if (index == 2) {
@@ -169,7 +205,12 @@ internal sealed class Wizard : Form
             Details("安装位置", folder.Text, "快捷方式", desktop.Checked ? "开始菜单、桌面" : "开始菜单");
         } else if (index == 4) {
             Heading("安装完成", result == 3010 ? "请在重启后从开始菜单打开行鉴。" : "以后可从开始菜单打开行鉴。");
-            Place(page, open, 0, 95, 480, 34);
+            var help = Place(page, new Panel { BackColor = Soft }, 0, 83, 540, 78);
+            Round(help);
+            TextAt(help, install.PreviousPath == null ? "首次打开可以跟着示例练习，按 Esc 跳过。" :
+                "已保留你在此账户中的偏好设置。", 16, 8, 510, 30, 14, Ink, true);
+            TextAt(help, "需要时，打开“帮助”中的“操作引导”即可重看。", 16, 38, 510, 30, 13, Muted, false);
+            Place(page, open, 0, 169, 480, 34);
             open.Visible = result == 0;
         }
         page.ResumeLayout();
