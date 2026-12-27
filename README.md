@@ -11,7 +11,7 @@
 
 ## 开始使用
 
-**Windows x64 用户**可从 [Releases](https://github.com/LingYiCode/RowLens/releases/latest) 下载文件名以 `-setup-x64.exe` 结尾的安装程序，按中文向导安装到当前账户，从开始菜单打开「行鉴 RowLens」。安装和对账均无需管理员权限。也可选择 ZIP 便携版，完整解压后直接运行。
+**Windows x64 用户**可从 [Releases](https://github.com/LingYiCode/RowLens/releases/latest) 下载文件名以 `-setup-x64.exe` 结尾的安装程序，按[中文向导](docs/design.md#在-windows-上安装)安装到当前账户，从开始菜单打开「行鉴 RowLens」。安装和对账均无需管理员权限。也可选择 ZIP 便携版，完整解压后直接运行。
 
 首次打开时，按[六步引导](docs/design.md#第一次核对示例)在实际界面核对一笔订单。原表不变。按 `Esc` 跳过，随时从 **帮助 → 操作引导** 重看。已有表格或结果时，练习结束会回到原来的工作区。
 
