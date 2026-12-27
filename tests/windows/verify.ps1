@@ -1,5 +1,5 @@
 # Invoked only by windows-installer.ps1 in a new, temporary local profile.
-param([Parameter(Mandatory)][string]$ExpectedSid)
+param([Parameter(Mandatory)][string]$ExpectedSid, [switch]$LifecycleOnly)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -13,11 +13,11 @@ Write-Output 'Verified the disposable standard account token and private profile
 $setup = "$PSScriptRoot\Setup.exe"
 $previous = "$PSScriptRoot\Earlier.exe"
 $reference = @(Get-ChildItem -LiteralPath "$PSScriptRoot\zip" -Recurse -File)
-$key = 'HKCU:\Software\RowLens\Installation'
+$key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RowLens'
 $default = "$local\Programs\RowLens"
 $custom = "$local\行鉴 验收\自选 安装目录"
-$menu = [Environment]::GetFolderPath('Programs') + '\行鉴 RowLens.lnk'
-$desktop = [Environment]::GetFolderPath('DesktopDirectory') + '\行鉴 RowLens.lnk'
+$menu = [Environment]::GetFolderPath('Programs','DoNotVerify') + '\行鉴 RowLens.lnk'
+$desktop = [Environment]::GetFolderPath('DesktopDirectory','DoNotVerify') + '\行鉴 RowLens.lnk'
 $bad = "$local\invalid.tmp"
 $good = "$local\Temp"
 $prefs = "$local\RowLens\preferences.json"
@@ -49,7 +49,8 @@ function Invoke-Checked([string]$Exe, [string[]]$Options, [string]$Tmp = $bad, [
         throw "Timeout in $([IO.Path]::GetFileName($Exe))."
     }
     if ($child.ExitCode -ne $Code) {
-        throw "$([IO.Path]::GetFileName($Exe)) exited with $($child.ExitCode), expected $Code."
+        $detail = ($stderr.Result -split '\r?\n' | Where-Object { $_ -match '^RowLens [A-Za-z ]+ error [0-9A-F]{8}$' }) -join ' '
+        throw "$([IO.Path]::GetFileName($Exe)) exited with $($child.ExitCode), expected $Code. $detail"
     }
     if ((Get-FileHash -LiteralPath $prefs).Hash -ne $preferenceHash -or
         [IO.File]::ReadAllText($bad) -ne 'a file, not a directory' -or
@@ -68,8 +69,11 @@ function Invoke-Checked([string]$Exe, [string[]]$Options, [string]$Tmp = $bad, [
 
 function Confirm-Installed([string]$Target, [bool]$HasDesktop) {
     $installed = Get-ItemProperty -LiteralPath $key
-    if ($installed.Product -notmatch '^\{A0AADAE8-1E72-47C9-9200-[A-F0-9]{12}\}$' -or
-        $installed.Location.TrimEnd('\') -ne $Target -or (Test-Path $desktop) -ne $HasDesktop) {
+    $remove = "$Target\RowLens-Uninstall.exe"
+    if ($installed.DisplayName -ne '行鉴 RowLens' -or $installed.InstallLocation -ne $Target -or
+        $installed.UninstallString -ne ('"' + $remove + '"') -or
+        $installed.QuietUninstallString -ne ('"' + $remove + '" --quiet') -or
+        !(Test-Path -LiteralPath $remove) -or (Test-Path $desktop) -ne $HasDesktop) {
         throw 'Invalid per-user registration or desktop selection.'
     }
     $shell = New-Object -ComObject WScript.Shell
@@ -84,12 +88,16 @@ function Confirm-Installed([string]$Target, [bool]$HasDesktop) {
             throw "ZIP and installed bytes differ for $($file.Name)."
         }
     }
-    return $installed.Product
+    if (Get-ChildItem -LiteralPath $Target -Force | Where-Object { $_.Name -match '^\.RowLens-|\.bak$' }) {
+        throw 'Install transaction left temporary files.'
+    }
+    return $installed.DisplayVersion
 }
 
-function Remove-TestProduct([string]$Product, [string]$Target) {
-    Invoke-Checked "$env:SystemRoot\System32\msiexec.exe" @('/x',$Product,'/qn','/norestart')
-    if ((Test-Path $menu) -or (Test-Path $desktop) -or (Get-ItemPropertyValue $key Product -ErrorAction SilentlyContinue)) {
+function Remove-TestProduct([string]$Target) {
+    $remove = "$Target\RowLens-Uninstall.exe"
+    Invoke-Checked $remove @('--quiet')
+    if ((Test-Path $menu) -or (Test-Path $desktop) -or (Test-Path $key) -or (Test-Path $remove)) {
         throw 'Uninstall left registered application data or links.'
     }
     foreach ($file in $reference) {
@@ -129,6 +137,7 @@ Write-Output 'Rejected protected paths and existing files without changing them.
 
 Invoke-Checked $previous @('--quiet','--desktop') -Tmp $good
 $first = Confirm-Installed $default $true
+Write-Output 'Installed the previous version with Start and Desktop links.'
 foreach ($file in 'samples.csv','rules.rowlens.json','keep.txt') {
     [IO.File]::WriteAllText("$default\$file", "preserve $file")
 }
@@ -139,19 +148,35 @@ $replacement.Save()
 $replacementHash = (Get-FileHash -LiteralPath $desktop).Hash
 Invoke-Checked $setup @('--quiet') -Code 1603
 if ((Get-FileHash -LiteralPath $desktop).Hash -ne $replacementHash -or
-    (Get-ItemPropertyValue $key Product) -ne $first) { throw 'Upgrade overwrote an unrelated shortcut.' }
+    (Get-ItemPropertyValue $key DisplayVersion) -ne $first) { throw 'Upgrade overwrote an unrelated shortcut.' }
 [IO.File]::WriteAllBytes($desktop, $original)
+$lock = [IO.File]::OpenRead("$default\RowLens-Uninstall.exe")
+try {
+    Invoke-Checked $setup @('--quiet') -Code 1603
+    if ((Confirm-Installed $default $true) -ne $first) { throw 'Failed upgrade lost the original installation.' }
+} finally { $lock.Dispose() }
+Write-Output 'Verified link collision and in-use upgrade rollback.'
 Invoke-Checked $setup @('--quiet')
 $second = Confirm-Installed $default $true
-if ($first -eq $second) { throw 'The upgrade did not change the MSI product.' }
+if ([version]$second -le [version]$first) { throw 'The upgrade did not change the product version.' }
 Invoke-Checked $setup @('--quiet') -Temp $good
 if ((Confirm-Installed $default $true) -ne $second) { throw 'Same-version repair registered a second product.' }
 Write-Output 'Verified default installation, major upgrade and same-version repair with invalid TMP and/or TEMP.'
-Invoke-Checked "$default\rowlens.exe" @('demo','--json')
-Invoke-Checked "$default\rowlens-desktop.exe" @('--smoke-test')
-Confirm-DesktopLaunch $default
-Write-Output 'Installed CLI, six-step guide and setup completion launch passed as a standard user.'
-Remove-TestProduct $second $default
+if (!$LifecycleOnly) {
+    Invoke-Checked "$default\rowlens.exe" @('demo','--json')
+    Invoke-Checked "$default\rowlens-desktop.exe" @('--smoke-test')
+    Confirm-DesktopLaunch $default
+    Write-Output 'Installed CLI, six-step guide and setup completion launch passed as a standard user.'
+}
+$remove = "$default\RowLens-Uninstall.exe"
+Invoke-Checked $remove @('--quiet','--dir',$custom) -Code 87
+$lock = [IO.File]::OpenRead($remove)
+try {
+    Invoke-Checked $remove @('--quiet') -Code 1603
+    if ((Confirm-Installed $default $true) -ne $second) { throw 'Blocked uninstall lost the registered product.' }
+} finally { $lock.Dispose() }
+Write-Output 'Verified invalid uninstall arguments and blocked self-removal rollback.'
+Remove-TestProduct $default
 foreach ($file in 'samples.csv','rules.rowlens.json','keep.txt') {
     if ([IO.File]::ReadAllText("$default\$file") -ne "preserve $file") { throw 'Uninstall modified an unrelated file.' }
 }
@@ -159,5 +184,5 @@ Invoke-Checked $setup @('--quiet','--dir',$custom) -Tmp $good -Temp $good
 $third = Confirm-Installed $custom $false
 Invoke-Checked $setup @('--quiet') -Tmp "$env:SystemRoot\System32" -Temp "$env:SystemRoot\System32"
 if ((Confirm-Installed $custom $false) -ne $third) { throw 'The selected location was not preserved.' }
-Remove-TestProduct $third $custom
+Remove-TestProduct $custom
 Write-Output 'Verified Chinese paths, shortcut choices, ZIP parity, uninstall and user data retention.'

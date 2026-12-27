@@ -203,7 +203,7 @@ internal sealed class Wizard : Form
             Heading("准备安装", "确认位置和快捷方式后，点击“安装”。");
             Details("安装位置", folder.Text, "快捷方式", desktop.Checked ? "开始菜单、桌面" : "开始菜单");
         } else if (index == 4) {
-            Heading("安装完成", result == 3010 ? "请在重启后从开始菜单打开行鉴。" : "以后可从开始菜单打开行鉴。");
+            Heading("安装完成", "以后可从开始菜单打开行鉴。");
             var help = Place(page, new Panel { BackColor = Soft }, 0, 83, 540, 78);
             Round(help);
             TextAt(help, install.PreviousPath == null ? "首次打开可以跟着示例练习，按 Esc 跳过。" :
@@ -230,7 +230,7 @@ internal sealed class Wizard : Form
         if (stopping == null) return;
         args.Cancel = true;
         cancel.Enabled = false;
-        notice.Text = "正在请求取消，请等待 Windows 完成当前操作。";
+        notice.Text = "正在取消并恢复安装前的文件，请稍候。";
         stopping.Cancel();
     }
 
@@ -259,14 +259,14 @@ internal sealed class Wizard : Form
             using (var token = new CancellationTokenSource()) {
                 stopping = token;
                 ShowPage(3);
-                Heading("正在安装行鉴", "Windows 正在准备安装，请稍候。");
+                Heading("正在安装行鉴", "正在为当前账户准备应用程序和快捷方式。");
                 Place(page, new ProgressBar { Style = ProgressBarStyle.Marquee, AccessibleName = "安装进度" }, 0, 105, 540, 10);
                 var label = TextAt(page, "", 0, 129, 540, 36, 14, Jade, false);
                 result = await Task.Run(() => install.Run(destination, createDesktop, token.Token,
                     message => Invoke(new Action(() => label.Text = message))));
                 stopping = null;
             }
-            if (result == 0 || result == 3010) ShowPage(4);
+            if (result == 0) ShowPage(4);
             else {
                 ShowPage(2);
                 notice.Text = Reason(result);
@@ -283,9 +283,6 @@ internal sealed class Wizard : Form
     {
         switch (code) {
             case 1602: return "安装已取消。";
-            case 1618: return "Windows 正在安装其他应用，请稍后重试。";
-            case 1625: return "设备策略不允许安装，请联系管理员。";
-            case 1638: return "此账户已安装较新版本。";
             default: return "安装未完成（" + code + "）。请关闭行鉴，检查磁盘空间和文件夹权限后重试。";
         }
     }
@@ -313,7 +310,8 @@ internal sealed class Wizard : Form
                 Application.Run(form);
                 return form.result;
             }
-        } catch (Exception) {
+        } catch (Exception error) {
+            Console.Error.WriteLine("RowLens install error " + error.HResult.ToString("X8"));
             if (args.Length == 0)
                 MessageBox.Show("无法准备安装。请检查当前用户的本地目录是否可用。", Install.Title,
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);

@@ -3,7 +3,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Installer,
-    [Parameter(Mandatory)][string]$Archive
+    [Parameter(Mandatory)][string]$Archive,
+    [switch]$LifecycleOnly
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -21,7 +22,7 @@ try {
     Expand-Archive -LiteralPath $Archive -DestinationPath "$stage\zip"
     $payload = @(Get-ChildItem -LiteralPath "$stage\zip" -Directory)
     if ($payload.Count -ne 1) { throw 'Expected exactly one ZIP directory.' }
-    # Exercise a real MSI major upgrade with the verified binaries, without
+    # Exercise an upgrade with the verified binaries, without
     # downloading or distributing any additional application version.
     & "$PSScriptRoot\..\installer\windows\build.ps1" -Payload $payload[0].FullName -Version '0.0.1' -Output "$stage\Earlier.exe"
     $name = 'rltest_' + [Guid]::NewGuid().ToString('N').Substring(0,10)
@@ -44,6 +45,7 @@ try {
     foreach ($arg in '-NoLogo','-NoProfile','-NonInteractive','-File',"$stage\verify.ps1",$user.SID.Value) {
         $start.ArgumentList.Add($arg)
     }
+    if ($LifecycleOnly) { $start.ArgumentList.Add('-LifecycleOnly') }
     $child = [Diagnostics.Process]::Start($start)
     $stdout = $child.StandardOutput.ReadToEndAsync()
     $stderr = $child.StandardError.ReadToEndAsync()
@@ -53,6 +55,7 @@ try {
     }
     Write-Output $stdout.Result
     if ($child.ExitCode) { throw "Standard user verification failed. $($stderr.Result)" }
+    if ($LifecycleOnly) { return }
     # This separate renderer loads the real setup form. It never runs the
     # install button and it cannot capture anything outside that form.
     $csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
