@@ -30,7 +30,7 @@ pub(super) fn header_label(ui: Theme, name: &str, color: Tone) -> Div {
     with_suffix(ui, name, color, tail)
 }
 
-fn with_suffix(ui: Theme, name: &str, color: Tone, tail: usize) -> Div {
+pub(super) fn with_suffix(ui: Theme, name: &str, color: Tone, tail: usize) -> Div {
     let cut = if name.chars().nth(tail.max(7)).is_some() {
         name.char_indices()
             .rev()
@@ -735,6 +735,7 @@ impl Desk {
                         .flex_none()
                         .gap(px(9.))
                         .child(self.sample_status(cx))
+                        .child(self.workspace_button(cx))
                         .child(
                             ui.ghost("restart")
                                 .child(ui.icon(i::ROTATE_CCW, 15.))

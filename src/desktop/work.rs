@@ -337,7 +337,7 @@ impl Desk {
             cx.notify();
             return false;
         }
-        let exporting = matches!(job.mode, TaskType::Export { .. } | TaskType::SaveRule);
+        let mode = job.mode;
         drop(job);
         let mut search = self.search.take();
         let steps = search.as_mut().map_or(0, |s| std::mem::take(&mut s.steps));
@@ -357,14 +357,16 @@ impl Desk {
                 self.notice(i::CIRCLE_CHECK, format!("已导出 {name}"), Some(path), cx);
             }
             _ if stopped => self.notice(i::CIRCLE_CHECK, "已取消，原文件未改动", None, cx),
-            Err(error) if reconcile::storage_full(error.as_ref()) => {
-                let message = if exporting {
-                    "导出位置的磁盘空间或配额不足。请释放空间，或将结果保存到其他磁盘。"
-                } else {
-                    "临时磁盘空间或配额不足。请释放空间，或在设置中将临时文件位置改到其他磁盘。"
-                };
-                self.error(message, cx);
-            }
+            Err(error) if reconcile::storage_full(error.as_ref()) => match mode {
+                TaskType::Compare => {
+                    self.dialog = Some(Dialog::WorkspaceFull);
+                    self.check_capacity(cx);
+                }
+                TaskType::Export { .. } | TaskType::SaveRule => {
+                    self.dialog = Some(Dialog::OutputFull(mode));
+                }
+                _ => self.error("磁盘空间或配额不足，请释放空间后重试。", cx),
+            },
             Err(error) => self.retry_error(error, cx),
             Ok(Output::Rule(draft)) => self.dialog = Some(super::dialogs::Dialog::Rule(draft)),
             Ok(Output::Reformatted(side, source)) => self.reformatted(side, *source, cx),

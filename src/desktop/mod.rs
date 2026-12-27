@@ -24,6 +24,7 @@ mod smoke;
 mod style;
 mod theme;
 mod work;
+mod workspace;
 
 use std::{
     cell::{Cell, RefCell},
@@ -189,6 +190,7 @@ struct Desk {
     header_error: Option<String>,
     review: Option<Review>,
     settings: Settings,
+    capacity: workspace::Capacity,
     dialog: Option<Dialog>,
     notice: Option<Notice>,
     notice_id: usize,
@@ -292,6 +294,7 @@ impl Desk {
                 temp_dir: None,
             },
             dialog: None,
+            capacity: workspace::Capacity::default(),
             notice: None,
             notice_id: 0,
             from_keyboard: false,

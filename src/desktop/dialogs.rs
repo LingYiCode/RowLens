@@ -15,6 +15,9 @@ pub(super) enum Dialog {
     Error(String),
     Exit(TaskType),
     Preferences(gpui::FocusHandle),
+    Workspace(gpui::FocusHandle),
+    WorkspaceFull,
+    OutputFull(TaskType),
     Shortcuts,
     Reading(ReadFormat),
     Rule(Box<super::rule_flow::RuleDraft>),
@@ -45,6 +48,9 @@ impl Desk {
         {
             self.guide.previous_focus = w.focused(cx);
         }
+        if matches!(dialog, Dialog::Preferences(_) | Dialog::Workspace(_)) {
+            self.check_capacity(cx);
+        }
         self.dialog = Some(dialog);
         self.modal_focus.focus(w, cx);
         cx.notify();
@@ -73,6 +79,8 @@ impl Desk {
                 }
             })
             .detach();
+        } else if let Some(Dialog::Workspace(previous)) = dialog {
+            previous.focus(w, cx);
         } else if let Some(Dialog::Field(detail)) = dialog {
             detail.previous.focus(w, cx);
         } else {
@@ -119,7 +127,11 @@ impl Desk {
             "enter" if cmd || self.modal_focus.is_focused(w) => match &self.dialog {
                 Some(Dialog::Rule(_)) => self.confirm_rule(w, cx),
                 Some(Dialog::SaveRule(_)) => self.save_rule(w, cx),
-                Some(Dialog::Error(_) | Dialog::Exit(_)) => self.dismiss(w, cx),
+                Some(Dialog::OutputFull(_)) => self.retry_output(w, cx),
+                Some(Dialog::WorkspaceFull) => self.dismiss(w, cx),
+                Some(Dialog::Error(_) | Dialog::Exit(_) | Dialog::Workspace(_)) => {
+                    self.dismiss(w, cx)
+                }
                 Some(Dialog::Field(_)) if self.guide.step == super::guide::Step::Complete => {
                     self.dismiss(w, cx)
                 }
@@ -185,25 +197,48 @@ impl Desk {
         .detach();
     }
 
-    fn choose_temp(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn retry_output(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::OutputFull(action)) = self.dialog else {
+            return;
+        };
         if self.native_dialog {
             return;
         }
-        let folder = rfd::AsyncFileDialog::new()
-            .set_parent(w)
-            .set_title("选择存放临时数据的文件夹");
-        self.native_dialog = true;
-        cx.spawn(async move |view, cx| {
-            let dest = folder.pick_folder().await;
-            let _ = view.update(cx, |view, cx| {
-                view.native_dialog = false;
-                if let Some(folder) = dest {
-                    view.settings.temp_dir = Some(folder.path().to_owned());
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        // Restore the same choice underneath the native picker. Cancelling
+        // that picker must keep the format, scope and current review.
+        if let TaskType::Export { html, all } = action {
+            self.show_dialog(Dialog::Export { html, all }, w, cx);
+            self.save(w, cx);
+        } else if action == TaskType::SaveRule {
+            self.dismiss(w, cx);
+            self.offer_save_rule(w, cx);
+            self.save_rule(w, cx);
+        }
+    }
+
+    fn output_full(&self, exporting: bool, cx: &mut Context<Self>) -> Div {
+        let ui = self.theme;
+        let message = if exporting {
+            "导出位置的可用空间或配额不足。已保留对账结果、筛选与导出选项。请释放空间或另选磁盘保存。"
+        } else {
+            "规则保存位置的可用空间或配额不足。已保留当前配置。请释放空间或另选磁盘保存。"
+        };
+        col().gap(px(18.)).child(ui.text(message, 14., TEXT)).child(
+            row()
+                .justify_end()
+                .gap(px(9.))
+                .child(
+                    ui.ghost("space-back")
+                        .child("返回")
+                        .on_click(cx.listener(|desk, _, w, cx| desk.dismiss(w, cx))),
+                )
+                .child(
+                    ui.primary("space-choose", true)
+                        .child(ui.icon(i::FOLDER_OPEN, 16.).text_color(ui.paint(ON_GREEN)))
+                        .child("重新选择保存位置")
+                        .on_click(cx.listener(|desk, _, w, cx| desk.retry_output(w, cx))),
+                ),
+        )
     }
 
     pub(super) fn dialog_view(
@@ -216,6 +251,12 @@ impl Desk {
         let (heading, content) = match dialog {
             Dialog::Shortcuts => ("快捷键", self.shortcuts()),
             Dialog::Preferences(_) => ("偏好设置", self.preferences(cx)),
+            Dialog::Workspace(_) => ("工作盘", self.workspace_panel(false, cx)),
+            Dialog::WorkspaceFull => ("工作盘空间不足", self.workspace_panel(true, cx)),
+            Dialog::OutputFull(action) => (
+                "保存位置空间不足",
+                self.output_full(matches!(action, TaskType::Export { .. }), cx),
+            ),
             Dialog::Exit(mode) => self.exit_options(*mode, cx),
             Dialog::Error(message) => (
                 "操作未完成",
@@ -445,14 +486,10 @@ impl Desk {
         let ui = self.theme;
         let display = self.preferences.values.get();
         let (hint, hint_color) = match self.preferences.storage.get() {
-            Storage::Local => ("仅保存外观与动效，其他设置仅本次有效", MUTED),
+            Storage::Local => ("工作盘与排序缓冲区仅本次有效", MUTED),
             Storage::Temporary => ("示例模式下的设置仅本次有效", MUTED),
             Storage::Unavailable => ("偏好文件不可用，改动仅本次有效", AMBER),
         };
-        let path = self.settings.temp_dir.as_ref().map_or_else(
-            || "系统临时目录".into(),
-            |p| p.to_string_lossy().into_owned(),
-        );
         col()
             .gap(px(if self.compact { 14. } else { 19. }))
             .child(
@@ -515,34 +552,7 @@ impl Desk {
                             })),
                     ),
             )
-            .child(
-                col()
-                    .gap(px(8.))
-                    .child(ui.title("临时文件位置", 14.))
-                    .child(
-                        row()
-                            .id("directory")
-                            .gap(px(8.))
-                            .text_color(ui.paint(MUTED))
-                            .child(ui.icon(i::HARD_DRIVE, 16.))
-                            .child(ui.text(path.clone(), 13., TEXT).truncate().flex_1())
-                            .tooltip(ui.tip(path))
-                            .when(self.settings.temp_dir.is_some(), |d| {
-                                d.child(
-                                    ui.symbol("clear-directory", i::ROTATE_CCW, "恢复默认")
-                                        .on_click(cx.listener(|v, _, _, cx| {
-                                            v.settings.temp_dir = None;
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            .child(
-                                ui.button("folder")
-                                    .child("选择文件夹")
-                                    .on_click(cx.listener(|v, _, w, cx| v.choose_temp(w, cx))),
-                            ),
-                    ),
-            )
+            .child(self.workspace_controls(cx))
             .child(
                 row()
                     .justify_between()

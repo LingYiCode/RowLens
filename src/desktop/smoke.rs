@@ -7,6 +7,7 @@ use super::{
     guide::Step,
     lookup::Mode,
     theme::{Appearance, Theme},
+    work::TaskType,
 };
 use gpui::{Context, EntityInputHandler, FontWeight, Window, px};
 use reconcile::Kind;
@@ -65,7 +66,9 @@ impl Desk {
         }
         if current >= 28 {
             let complete = complete.clone();
-            let ok = if current > 44 {
+            let ok = if current > 55 {
+                self.smoke_storage(current, w, cx)
+            } else if current > 44 {
                 self.smoke_guide(current, w, cx)
             } else if current > 37 {
                 self.smoke_rules(current, w, cx)
@@ -75,9 +78,9 @@ impl Desk {
                 self.smoke_scope(current, w, cx)
             };
             if !ok {
-                eprintln!("桌面对比范围、读取格式、规则或引导自检未通过，步骤 {current}");
+                eprintln!("桌面对比范围、读取格式、规则、引导或空间恢复自检未通过，步骤 {current}");
                 cx.quit();
-            } else if current == 55 {
+            } else if current == 60 {
                 eprintln!(
                     "Interactive guide: 6 visible targets, price comparison and replay verified"
                 );
@@ -571,6 +574,50 @@ impl Desk {
             }
             _ => false,
         }
+    }
+
+    // Return synthetic I/O errors from a real worker. Never fill the runner's
+    // disk or open a native save picker during a headless smoke test.
+    fn smoke_storage(&mut self, step: u8, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        const EXPORT: TaskType = TaskType::Export {
+            html: true,
+            all: false,
+        };
+        let full = |desk: &mut Self, mode, cx: &mut Context<Self>| {
+            desk.launch(mode, cx, |_, _| {
+                Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into())
+            });
+        };
+        match step {
+            56 => full(self, EXPORT, cx),
+            57 => {
+                if !matches!(self.dialog, Some(Dialog::OutputFull(EXPORT)))
+                    || !self
+                        .review
+                        .as_ref()
+                        .is_some_and(|r| r.kind == Some(Kind::Changed))
+                {
+                    return false;
+                }
+                self.dismiss(w, cx);
+                self.edit(w, cx);
+                self.show_dialog(Dialog::Workspace(self.focus.clone()), w, cx);
+            }
+            58 if matches!(self.dialog, Some(Dialog::Workspace(_))) => {
+                self.dismiss(w, cx);
+                full(self, TaskType::Compare, cx);
+            }
+            59 if matches!(self.dialog, Some(Dialog::WorkspaceFull)) => {
+                self.dismiss(w, cx);
+                full(self, TaskType::SaveRule, cx);
+            }
+            60 if matches!(self.dialog, Some(Dialog::OutputFull(TaskType::SaveRule))) => {
+                self.dismiss(w, cx);
+                return self.ready_to_compare() && self.order.indices() == [0, 1];
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn smoke_query(&mut self, mode: Mode, query: &str, w: &mut Window, cx: &mut Context<Self>) {
